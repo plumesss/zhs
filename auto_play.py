@@ -109,6 +109,7 @@ def main():
             default_answer=config.QUIZ_DEFAULT_ANSWER,
             page_ds=page_deepseek,
             use_deepseek=config.USE_DEEPSEEK,
+            switch_at_progress=config.SWITCH_AT_PROGRESS,
         )
 
     except KeyboardInterrupt:

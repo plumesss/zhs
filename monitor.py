@@ -1,7 +1,7 @@
 """智慧树自动播放 - 监控循环（视频进度 + 弹窗处理）"""
 import time, logging
 from quiz import handle_all_popups
-from exam import handle_chapter_test, detect_chapter_test, is_exam_page
+from exam import handle_chapter_test, is_exam_page, next_item_is_test
 from player import click_play, get_video_info, set_speed, switch_next_chapter, wait_video_ready
 
 log = logging.getLogger("zhihuishu")
@@ -32,13 +32,14 @@ def monitor_and_advance(
     default_answer: str = "A",
     page_ds=None,
     use_deepseek: bool = False,
+    switch_at_progress: float = 80.0,
 ):
     """
     主监控循环:
     - 每 poll_interval 秒检测视频播放进度
     - 检测弹窗题目并自动作答（弹窗用 DeepSeek）
     - 章节测试用本地题库作答
-    - 播放完毕自动切换下一集
+    - 播放进度达到 switch_at_progress（默认 80%）时检查下一项：测试则先完成测试，否则切换视频
 
     参数:
         page:     智慧树视频页面
@@ -133,77 +134,103 @@ def monitor_and_advance(
             else:
                 click_play(page)
 
-        # ── 播放完毕 ──
-        if ended or (dur > 0 and cur >= dur - 0.5):
-            log.info("[视频] 第 %d 集播放完毕！", episode)
-            ok = False
-            for attempt in range(3):
-                if switch_next_chapter(page):
-                    ok = True
-                    break
-                log.info("[监控] 第 %d 次切换失败，先处理弹窗再重试...", attempt + 1)
-                handle_all_popups(
-                    page,
-                    default_answer,
-                    auto_answer,
-                    page_ds=page_ds,
-                    use_deepseek=use_deepseek,
+        # ── 是否播放结束 ──
+        is_finished = bool(ended) or (dur > 0 and cur >= dur - 0.5)
+        progress_pct = (cur / dur * 100) if dur > 0 else 0
+
+        need_switch = False
+        skip_test = False
+
+        if is_finished:
+            log.info("[视频] 第 %d 集播放完毕", episode)
+            # 只有当前这一节的下一项是测试时才做测试，避免每节结束都误做。
+            if next_item_is_test(page):
+                log.info("[监控] 检测到章末测试，先完成测试...")
+                test_ok = handle_chapter_test(
+                    page, context,
+                    default_answer=default_answer,
+                    auto_answer=auto_answer,
                 )
+                if not test_ok:
+                    log.warning("[视频] 章节测试处理失败，继续监控重试...")
+                    continue
+                log.info("[监控] 章节测试已完成，准备进入下一章...")
                 page.wait_for_timeout(2000)
-
-            if ok:
-                episode += 1
-                try:
-                    page.wait_for_selector("video", timeout=10000)
-                except Exception:
-                    pass
-                wait_video_ready(page, timeout=8.0)
-
-                for _ in range(5):
-                    if not handle_all_popups(
-                        page,
-                        default_answer,
-                        auto_answer,
-                        page_ds=page_ds,
-                        use_deepseek=use_deepseek,
-                    ):
-                        break
-                    page.wait_for_timeout(300)
-
-                set_speed(page, speed)
-                resume_playback(page, max_wait=1.5)
-                last_log_second = -1
+                skip_test = True
+            need_switch = True
+        elif dur > 0 and progress_pct >= switch_at_progress:
+            next_is_test = next_item_is_test(page)
+            log.info(
+                "[监控] 第 %d 集进度 %.1f%%，下一项是否测试: %s",
+                episode,
+                progress_pct,
+                next_is_test,
+            )
+            if next_is_test:
+                log.info("[监控] 下一项是章节测试，先完成测试...")
+                test_ok = handle_chapter_test(
+                    page, context,
+                    default_answer=default_answer,
+                    auto_answer=auto_answer,
+                )
+                if not test_ok:
+                    log.warning("[监控] 章节测试处理失败，继续监控重试...")
+                    continue
+                log.info("[监控] 章节测试已完成，准备进入下一章...")
+                page.wait_for_timeout(2000)
+                skip_test = True
+                need_switch = True
             else:
-                # 切换下一节失败，可能是章末测试，尝试处理
-                log.info("[监控] 无法切换下一节，检查是否有章节测试...")
-                if detect_chapter_test(page):
-                    test_ok = handle_chapter_test(
-                        page, context,
-                        default_answer=default_answer,
-                        auto_answer=auto_answer,
-                    )
-                    if test_ok:
-                        log.info("[监控] 章节测试已完成，继续切换下一章...")
-                        page.wait_for_timeout(2000)
-                        for retry in range(3):
-                            if switch_next_chapter(page):
-                                episode += 1
-                                try:
-                                    page.wait_for_selector("video", timeout=10000)
-                                except Exception:
-                                    pass
-                                wait_video_ready(page, timeout=8.0)
-                                set_speed(page, speed)
-                                resume_playback(page, max_wait=1.5)
-                                last_log_second = -1
-                                break
-                            page.wait_for_timeout(2000)
-                        else:
-                            log.warning("[视频] 测试后仍无法切换下一章，脚本退出")
-                            return
-                    else:
-                        log.warning("[视频] 章节测试处理失败，脚本退出")
-                        return
-                else:
-                    log.warning("[视频] 多次尝试后仍无法切换下一节且无测试，脚本退出")
-                    return
+                log.info(
+                    "[视频] 第 %d 集播放进度 %.1f%% 已达 %.0f%%，切换下一集...",
+                    episode,
+                    progress_pct,
+                    switch_at_progress,
+                )
+                need_switch = True
+
+        if not need_switch:
+            continue
+
+        # ── 切换到下一节/下一章第一个视频（测试后跳过测试节点）──
+        ok = False
+        for attempt in range(3):
+            if switch_next_chapter(page, skip_test=skip_test):
+                ok = True
+                break
+            log.info("[监控] 第 %d 次切换失败，先处理弹窗再重试...", attempt + 1)
+            handle_all_popups(
+                page,
+                default_answer,
+                auto_answer,
+                page_ds=page_ds,
+                use_deepseek=use_deepseek,
+            )
+            page.wait_for_timeout(2000)
+
+        if not ok:
+            log.warning("[视频] 暂时无法切换下一集，继续监控重试...")
+            continue
+
+        episode += 1
+        try:
+            page.wait_for_selector("video", timeout=10000)
+        except Exception:
+            pass
+        wait_video_ready(page, timeout=8.0)
+
+        for _ in range(5):
+            if not handle_all_popups(
+                page,
+                default_answer,
+                auto_answer,
+                page_ds=page_ds,
+                use_deepseek=use_deepseek,
+            ):
+                break
+            page.wait_for_timeout(300)
+
+        set_speed(page, speed)
+        resume_playback(page, max_wait=1.5)
+        last_log_second = -1
+        continue

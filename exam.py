@@ -114,6 +114,82 @@ def _capture_api_questions(page, timeout_ms: int = 15000) -> list[dict] | None:
 
 # ═══════════════ 测试入口检测 ═══════════════
 
+def next_item_is_test(page) -> bool:
+    """判断当前激活小节之后的侧栏下一项是否是章节测试。
+
+    按 DOM 顺序检查下一项，保留折叠但仍存在于 DOM 的视频小节，避免把后面的测试
+    错当成紧邻当前小节的下一项。
+    """
+    js = """() => {
+        const isVisible = (el) => {
+            if (!el) return false;
+            const style = window.getComputedStyle(el);
+            return style.display !== 'none' && style.visibility !== 'hidden' && el.getClientRects().length > 0;
+        };
+        const hasText = (el) => Boolean(el && el.textContent && el.textContent.trim());
+        const isTest = (el) => Boolean(el.closest('.test-box') || el.matches('.test-box'));
+
+        const activeSelectors = [
+            '.chapter-item.current',
+            '.section.active',
+            '[class*="section"][class*="active"]',
+            'li.active',
+            '[class*="current"]',
+            '.active',
+        ];
+
+        const leafSelector = '.test-box, .chapter-item, [class*="leaf"], .section, li';
+        const isLeaf = (el) => !el.querySelector(leafSelector);
+        const findActive = (container) => {
+            const matches = new Set();
+            for (const selector of activeSelectors) {
+                for (const el of container.querySelectorAll(selector)) {
+                    if (isVisible(el)) matches.add(el);
+                }
+            }
+            const activeMatches = Array.from(matches);
+            return activeMatches.find((el) =>
+                !activeMatches.some((other) => other !== el && el.contains(other))
+            ) || null;
+        };
+
+        let root = document.body;
+        let active = null;
+        const firstTestBox = document.querySelector('.test-box');
+        if (firstTestBox) {
+            let p = firstTestBox.parentElement;
+            for (let level = 0; level < 8 && p; level += 1) {
+                const current = findActive(p);
+                if (current && p.querySelectorAll(leafSelector).length >= 2) {
+                    root = p;
+                    active = current;
+                    break;
+                }
+                p = p.parentElement;
+            }
+        }
+        if (!active) active = findActive(root);
+        if (!active) return false;
+
+        const candidates = Array.from(root.querySelectorAll(leafSelector)).filter(isLeaf).filter((el) => {
+            // 必须在 active 之后，并且不在 active 内部。
+            const after = active.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING;
+            return after && !active.contains(el);
+        }).filter(hasText);
+
+        if (candidates.length === 0) return false;
+        return isTest(candidates[0]);
+    }"""
+
+    try:
+        return bool(page.evaluate(js))
+    except Exception as e:
+        log.debug("[测试] 判断下一项是否测试失败: %s", e)
+        return False
+
+
+
+
 def find_test_entry(page):
     """在侧边栏找到当前播放视频之后的下一个章节测试入口（.test-box）。
 
@@ -196,9 +272,36 @@ def find_mastery_exam_entry(page):
     return None
 
 
+def find_test_entry_fallback(page):
+    """补充按文本/常见类名查找章节测试入口。"""
+    selectors = [
+        "button:has-text('去答题')",
+        "a:has-text('去答题')",
+        "span:has-text('去答题')",
+        "div:has-text('章节测试')",
+        "span:has-text('章节测试')",
+        "button:has-text('章节测试')",
+        "[class*='chapter'][class*='test']",
+        "[class*='test'][class*='btn']",
+    ]
+    for sel in selectors:
+        try:
+            loc = page.locator(sel)
+            for i in range(loc.count()):
+                el = loc.nth(i)
+                try:
+                    if el.is_visible():
+                        return el
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    return None
+
+
 def detect_chapter_test(page) -> bool:
     """检测当前页面是否有可进入的章节测试"""
-    entry = find_test_entry(page) or find_mastery_exam_entry(page)
+    entry = find_test_entry(page) or find_mastery_exam_entry(page) or find_test_entry_fallback(page)
     return entry is not None
 
 
@@ -211,7 +314,7 @@ def enter_test(page, context) -> "Page | None":
     返回新标签页的 Page 对象，失败返回 None。
     """
     # 先找到入口
-    entry = find_test_entry(page) or find_mastery_exam_entry(page)
+    entry = find_test_entry(page) or find_mastery_exam_entry(page) or find_test_entry_fallback(page)
     if not entry:
         log.warning("[测试] 未找到测试入口")
         return None
@@ -728,12 +831,14 @@ def handle_chapter_test(page, context, default_answer: str = "A", auto_answer: b
     # ── 2. 在测试页面上解析所有题目（合并 API 题干 + DOM 选项）──
     questions = parse_exam_questions(exam_page, api_questions=api_questions)
     if not questions:
-        log.warning("[测试] 未找到任何题目，关闭测试标签页")
+        # 已做过的章节测试只能进入一次，通常 API 不会再返回题目。
+        # 此时视为测试已完成，关闭测试页，让监控继续切到下一章。
+        log.info("[测试] 未捕获到题目，判定该章节测试已完成/无需作答")
         try:
             exam_page.close()
         except Exception:
             pass
-        return False
+        return True
 
     log.info("[测试] 共 %d 道题，开始作答...", len(questions))
 
