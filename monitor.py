@@ -30,26 +30,23 @@ def monitor_and_advance(
     poll_interval: float = 1.0,
     auto_answer: bool = True,
     default_answer: str = "A",
-    page_ds=None,
-    use_deepseek: bool = False,
     switch_at_progress: float = 80.0,
 ):
     """
     主监控循环:
     - 每 poll_interval 秒检测视频播放进度
-    - 检测弹窗题目并自动作答（弹窗用 DeepSeek）
+    - 检测弹窗题目并自动作答（弹窗用默认答案）
     - 章节测试用本地题库作答
     - 播放进度达到 switch_at_progress（默认 80%）时检查下一项：测试则先完成测试，否则切换视频
 
     参数:
         page:     智慧树视频页面
         context:  浏览器 context（用于捕获测试新标签页）
-        page_ds:  DeepSeek 页面（仅用于弹窗随堂练习）
-        use_deepseek: 弹窗随堂练习是否用 DeepSeek
     """
 
     episode = 1
     last_log_second = -1
+    switch_failures = 0  # 视频播完后连续切换失败的轮数
 
     while True:
         time.sleep(poll_interval)
@@ -59,8 +56,6 @@ def monitor_and_advance(
             page,
             default_answer,
             auto_answer,
-            page_ds=page_ds,
-            use_deepseek=use_deepseek,
         )
         if popup_handled:
             log.info("[监控] 弹窗已处理，等待页面稳定后恢复播放...")
@@ -68,7 +63,14 @@ def monitor_and_advance(
             resume_playback(page)
 
         # ── 获取视频信息 ──
-        info = get_video_info(page)
+        try:
+            info = get_video_info(page)
+        except Exception as e:
+            if page.is_closed():
+                raise
+            # 页面跳转瞬间读取会失败，下一轮再读
+            log.warning("[监控] 读取视频状态失败，稍后重试: %s", e)
+            continue
         if info is None:
             # 没有视频 → 可能已进入测试页面
             if is_exam_page(page):
@@ -103,6 +105,12 @@ def monitor_and_advance(
         paused = info["paused"]
         sec = int(cur)
 
+        # ── 倍速保持（播放器重置倍速后重新设置）──
+        rate = info.get("rate")
+        if rate and abs(rate - speed) > 0.01:
+            log.info("[倍速] 倍速变为 x%.2f，重新设置", rate)
+            set_speed(page, speed)
+
         # ── 进度日志（每 15 秒）──
         if sec % 15 == 0 and sec != last_log_second and dur > 0:
             pct = cur / dur * 100
@@ -119,14 +127,12 @@ def monitor_and_advance(
 
         # ── 暂停恢复（非弹窗导致的暂停）──
         near_end = dur > 0 and cur >= dur - 0.5
-        if paused and not ended and not near_end and cur > 0:
+        if paused and not ended and not near_end:
             # 先再检查一次弹窗
             if handle_all_popups(
                 page,
                 default_answer,
                 auto_answer,
-                page_ds=page_ds,
-                use_deepseek=use_deepseek,
             ):
                 log.info("[监控] 暂停时检测到弹窗，已处理，恢复播放...")
                 page.wait_for_timeout(1000)
@@ -203,15 +209,19 @@ def monitor_and_advance(
                 page,
                 default_answer,
                 auto_answer,
-                page_ds=page_ds,
-                use_deepseek=use_deepseek,
             )
             page.wait_for_timeout(2000)
 
         if not ok:
+            if is_finished:
+                switch_failures += 1
+                if switch_failures >= 5:
+                    log.warning("[视频] 视频已播完且连续 %d 轮找不到下一节，可能已是最后一节，停止监控", switch_failures)
+                    return
             log.warning("[视频] 暂时无法切换下一集，继续监控重试...")
             continue
 
+        switch_failures = 0
         episode += 1
         try:
             page.wait_for_selector("video", timeout=10000)
@@ -224,8 +234,6 @@ def monitor_and_advance(
                 page,
                 default_answer,
                 auto_answer,
-                page_ds=page_ds,
-                use_deepseek=use_deepseek,
             ):
                 break
             page.wait_for_timeout(300)

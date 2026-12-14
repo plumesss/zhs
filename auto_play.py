@@ -1,5 +1,5 @@
 """智慧树自动播放 - 主入口"""
-import sys, logging
+import logging
 from playwright.sync_api import sync_playwright
 
 import config
@@ -25,44 +25,30 @@ class EmojiFormatter(logging.Formatter):
         return super().format(record)
 
 
-class ErrorHandler(logging.Handler):
-    """🔴 红色日志（ERROR / CRITICAL）→ 终止程序"""
-
-    def emit(self, record):
-        if record.levelno >= logging.ERROR:
-            # 确保消息已经格式化并刷到终端
-            logging.shutdown()
-            sys.exit(1)
-
-
 _handler = logging.StreamHandler()
 _handler.setFormatter(EmojiFormatter(
     fmt="%(asctime)s %(level_emoji)s %(message)s",
     datefmt="%H:%M:%S",
 ))
 
-# 🔴 红色日志终止 handler
-_error_handler = ErrorHandler()
-
 logging.basicConfig(
     level=logging.INFO,
-    handlers=[_handler, _error_handler],
+    handlers=[_handler],
 )
 log = logging.getLogger("zhihuishu")
 
 
 def main():
     pw = sync_playwright().start()
-    browser, context, page, page_deepseek = launch_browser(pw, config)
+    browser, context, page = launch_browser(pw, config)
 
     try:
         # 1. 打开登录页
         log.info("▶️ 打开智慧树登录页...")
         page.goto(config.LOGIN_URL, wait_until="domcontentloaded", timeout=30000)
 
-        # 2. Open DeepSeek and require the user to log in to both pages.
-        page_deepseek.goto(config.DEEPSEEK_URL, wait_until="domcontentloaded", timeout=30000)
-        wait_login(page, page_deepseek)
+        # 2. 等待用户登录
+        wait_login(page)
 
         # 3. 进入课程
         if not enter_course(page, config.COURSE_NAME):
@@ -83,8 +69,6 @@ def main():
                 page,
                 config.QUIZ_DEFAULT_ANSWER,
                 config.QUIZ_AUTO_ANSWER,
-                page_ds=page_deepseek,
-                use_deepseek=config.USE_DEEPSEEK,
             ):
                 break
             log.info("🚀 第 %d 轮弹窗已处理", round_i + 1)
@@ -107,15 +91,11 @@ def main():
             poll_interval=config.POLL_INTERVAL,
             auto_answer=config.QUIZ_AUTO_ANSWER,
             default_answer=config.QUIZ_DEFAULT_ANSWER,
-            page_ds=page_deepseek,
-            use_deepseek=config.USE_DEEPSEEK,
             switch_at_progress=config.SWITCH_AT_PROGRESS,
         )
 
     except KeyboardInterrupt:
         log.info("▶️ 用户中断脚本")
-    except SystemExit:
-        raise  # 让 ErrorHandler 的 sys.exit(1) 正常生效
     finally:
         try:
             browser.close()

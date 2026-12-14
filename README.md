@@ -1,112 +1,110 @@
-﻿# 智慧树自动播放脚本
+# 智慧树播放工具 · 修复版
 
-自动打开 Edge 浏览器 → 同时打开智慧树和 DeepSeek → 手动登录两个网站 → 进入课程 → 设置倍速 → 自动播放 → 弹窗自动作答 → 章节测试自动作答 → 播完自动切集。
+基于 [smograin/zhs](https://github.com/smograin/zhs) 的修复版本。本仓库移除了 DeepSeek 网页交互及相关代码，保留原来的 Edge 浏览器、手动登录、配置文件和本地题库流程。
 
-## 项目结构
+## 下载与运行
 
-```text
-├── auto_play.py     # 主入口（启动两个网页并串联完整流程）
-├── config.py        # 配置（课程名、倍速、DeepSeek 开关等）
-├── browser.py       # 浏览器启动与双站点登录等待
-├── player.py        # 视频控制（进入课程、倍速设置、播放/暂停、切集）
-├── quiz.py          # 弹窗处理（随堂练习解析、DeepSeek 请求、选项点击、提交作答）
-├── exam.py          # 章节测试处理（进入测试、解析题目、DeepSeek 作答、提交、返回视频）
-├── deepseek.py      # DeepSeek 网页对话（构造提示词、发送问题、提取答案）
-├── monitor.py       # 监控循环（进度 + 弹窗 + 章节测试 + 自动切集）
-├── inspect_popup.py # 一次性 DOM 检查工具
-└── requirements.txt # 依赖
+需要 Python 3.10 或更新版本，以及已安装的 [Microsoft Edge](https://www.microsoft.com/edge/download)。程序会打开可见的浏览器窗口，不能仅通过打开 GitHub 网页运行。
+
+1. 点击本仓库的 **Code → Download ZIP**，完整解压；或克隆仓库：
+
+   ```sh
+   git clone https://github.com/plumesss/zhs.git
+   cd zhs
+   ```
+
+2. 创建独立环境并安装依赖。
+
+   macOS / Linux：
+
+   ```sh
+   python3 -m venv .venv
+   source .venv/bin/activate
+   python -m pip install -r requirements.txt
+   ```
+
+   Windows PowerShell：
+
+   ```powershell
+   py -3 -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
+
+3. 编辑 `config.py`，把 `COURSE_NAME` 改成自己的课程名称并保存。
+4. 运行程序。macOS / Linux 在已激活环境的终端执行：
+
+   ```sh
+   python auto_play.py
+   ```
+
+   Windows PowerShell 执行：
+
+   ```powershell
+   .\.venv\Scripts\python.exe auto_play.py
+   ```
+
+5. 在打开的 Edge 中手动登录智慧树，登录完成后回到终端输入 `Y` 并回车。按 `Ctrl+C` 可停止程序。
+
+程序固定使用本机 Edge（`channel="msedge"`），没有更改为其他浏览器，也没有增加登录态持久化。每次运行需要按上述流程登录。
+
+## 配置
+
+| 配置项 | 默认值 | 作用 |
+| --- | --- | --- |
+| `COURSE_NAME` | `运动安全与健康` | 课程名称，模糊匹配；使用前请修改 |
+| `SPEED` | `1.5` | 期望播放倍速 |
+| `POLL_INTERVAL` | `1` | 播放状态检查间隔，单位秒 |
+| `SWITCH_AT_PROGRESS` | `100` | 切换进度阈值；播放器报告结束或距结尾不足约 0.5 秒也会尝试切换 |
+| `QUIZ_AUTO_ANSWER` | `True` | 是否自动处理答题；设为 `False` 等待人工操作 |
+| `QUIZ_DEFAULT_ANSWER` | `A` | 随堂弹窗题的默认选项，不保证正确 |
+| `HEADLESS` | `False` | 显示浏览器，便于手动登录和操作 |
+
+## 已修复的代码问题
+
+- 移除 DeepSeek 模块、网页登录和调用链，以及未使用的 `sha3.wasm`。
+- 默认切换阈值由 80% 改为 100%；避免正在播放时被重复点击暂停，支持从 0 秒暂停恢复。
+- 收紧倍速和下一节按钮的部分选择器；播放器重置倍速后重新设置。
+- 普通 ERROR 日志不再直接结束整个程序。
+- 将 `python-docx` 改为按需导入，正常读取 JSON 题库不再需要该依赖。
+- 延长章节测试接口和题目渲染等待；接口有题但页面没有题目时重试。
+- 测试未答全时不自动提交；题库未命中或没有找到提交按钮时保留页面，等待人工完成后回车。
+- 本地题库题干相似度阈值由 0.4 提高到 0.8；使用标准库解码 HTML 实体。
+- 手动答题模式等待弹窗消失，避免反复点击播放干扰。
+- 视频状态读取出现短暂异常时重试；视频结束且连续 5 轮切换失败时停止监控。
+
+## 题库与人工操作
+
+章节测试使用 `answer_bank.json`，目前仅含“运动安全与健康”的 90 道题，不保证适用于其他课程。选项按内容映射，题目未命中时停止自动作答，并等待你手动完成和提交。留意终端提示，操作完成后再按回车。
+
+随堂弹窗题使用配置中的默认选项，不调用 AI。若需人工答题，将 `QUIZ_AUTO_ANSWER` 改为 `False`。
+
+仅从 `answer.docx` 重新生成题库时需要额外安装 `python-docx`；正常运行无需安装：
+
+```sh
+python -m pip install python-docx
 ```
 
-## 使用方法
+## 验证与已知限制
 
-### 1. 安装依赖
+回归测试：
 
-```bash
-pip install -r requirements.txt
-python -m playwright install msedge
+```sh
+python -m unittest discover -s tests -v
 ```
 
-### 2. 运行脚本
+23 项单元测试通过。上一轮在本地假页面上完成了 Edge 播放及选择器检查；尚未使用真实账号登录智慧树验证。
 
-```bash
-python auto_play.py
-```
+- 平台自动切集可能与脚本切集冲突，首次运行请观察前几节是否跳节。
+- 还没有依据平台完成标记确认学习完成，也没有自动定位首个未完成小节。请核对平台实际记录。
+- 部分侧栏选择器仍依赖现有页面结构，站点改版后可能失效。连续切换失败也可能表示页面结构变化，并不一定是课程结束。
+- 未捕获到接口和页面题目时，现有逻辑仍可能将测试视为已完成；提交按钮被点击后也没有可靠的服务器成功确认。请人工核对测试状态。
+- 题库匹配尚未校验题型；相似度门槛不能保证答案正确。
 
-脚本会同时打开两个页面：
+## 常见问题
 
-1. 智慧树学习页；
-2. DeepSeek 网页版。
+- **找不到 Edge**：先安装或更新 Microsoft Edge。安装 Playwright 自带 Chromium 不会替代代码指定的 Edge。
+- **找不到课程**：检查课程名称及登录状态；网站页面变化也可能影响定位。
+- **程序停着不动**：查看终端是否正在等待登录确认或手动完成测试；按提示操作。
+- **依赖安装失败**：检查终端中的网络或 Python 版本错误，处理后重新执行安装命令。
 
-### 3. 手动登录
-
-分别完成智慧树和 DeepSeek 登录。两个页面都登录成功后，回到终端输入：
-
-```text
-Y
-```
-
-这是唯一确认，脚本随即继续执行。
-
-### 4. 自动运行
-
-脚本随后自动完成：
-
-- 进入 `config.COURSE_NAME` 指定的课程；
-- 设置 `config.SPEED` 指定的倍速；
-- 播放视频；
-- 每 `config.POLL_INTERVAL` 秒检查一次状态；
-- 检测到随堂练习时解析题目和选项；
-- 将题目和选项发送给 DeepSeek；
-- 要求 DeepSeek 只返回答案字母；
-- 点击返回的答案并提交（单选/多选/判断均支持）；
-- 视频播放进度达到 80% 时检测下一项：如果是章节测试则先完成测试，否则切换到下一节视频；
-- 测试完成后自动展开侧栏下一章，并播放下一章第一个视频。
-
-DeepSeek 失败时会使用 `QUIZ_DEFAULT_ANSWER` 作为兜底答案。
-
-## 章节测试流程
-
-当视频进度达到切换阈值后：
-
-1. 检查侧边栏下一项；如果是视频，直接切换并继续播放
-2. 如果是测试，检测 `.test-box` 或 `.mastery-btn-free-exam` 入口并进入测试页面
-3. 解析所有题目（题型/题目/选项），逐题作答并提交
-4. 返回视频页面并跳过已完成的测试节点
-5. 如果下一章尚未展开，自动展开并进入第一节视频
-
-## 配置说明
-
-编辑 `config.py` 可修改：
-
-| 配置项 | 默认值 | 说明 |
-|--------|--------|------|
-| `COURSE_NAME` | `"运动安全与健康"` | 课程名称（模糊匹配） |
-| `SPEED` | `1.5` | 播放倍速 |
-| `POLL_INTERVAL` | `1` | 检测间隔（秒） |
-| `SWITCH_AT_PROGRESS` | `80` | 播放进度达到该百分比时检查下一项并处理 |
-| `DEEPSEEK_URL` | `https://chat.deepseek.com` | DeepSeek 网页地址 |
-| `USE_DEEPSEEK` | `True` | 是否将题目发给 DeepSeek |
-| `QUIZ_AUTO_ANSWER` | `True` | 是否自动提交题目 |
-| `QUIZ_DEFAULT_ANSWER` | `"A"` | DeepSeek 失败时的兜底选项 |
-
-## DeepSeek 提示词
-
-随堂练习或章节测试触发后，脚本会构造如下提示词：
-
-```text
-请回答以下{题型}，只返回答案字母（如A/B/C/D），不要返回任何其他内容。
-
-题目：{题目}
-
-选项：
-A. {选项A}
-B. {选项B}
-
-答案：
-```
-
-- 单选题返回单个字母如 `A`
-- 多选题返回多个字母如 `A/C/D`
-- 判断题返回 `A`（对）或 `B`（错）
-
-脚本会从 DeepSeek 的回复中提取答案字母，并点击对应的选项。
+请遵守课程平台和所在学校的使用规定，实际学习完成情况以平台记录为准。

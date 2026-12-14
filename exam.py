@@ -21,7 +21,7 @@
 重要：点击测试入口后，智慧树会在**新标签页**打开测试页面，
 所以 enter_test() 必须捕获新 page，后续所有操作在新 page 上执行。
 """
-import logging, time, re
+import html, logging, time, re
 
 log = logging.getLogger("zhihuishu")
 
@@ -33,9 +33,9 @@ def _strip_html(text: str) -> str:
     if not text:
         return ""
     clean = re.sub(r'<[^>]+>', '', text)
-    clean = clean.replace('&nbsp;', ' ').replace('&amp;', '&')
-    clean = clean.replace('&lt;', '<').replace('&gt;', '>')
-    clean = clean.replace('&ensp;', ' ').replace('&emsp;', ' ')
+    clean = html.unescape(clean)
+    for space in '\xa0\u2002\u2003':  # &nbsp; &ensp; &emsp;
+        clean = clean.replace(space, ' ')
     return clean.strip()
 
 
@@ -58,7 +58,7 @@ def _capture_api_questions(page, timeout_ms: int = 15000) -> list[dict] | None:
     }
     失败返回 None。
     """
-    captured = {"questions": None}
+    captured = {"questions": None, "seen": False}
 
     def on_response(response):
         try:
@@ -84,6 +84,7 @@ def _capture_api_questions(page, timeout_ms: int = 15000) -> list[dict] | None:
                         })
                 if questions:
                     captured["questions"] = questions
+                captured["seen"] = True
         except Exception:
             pass
 
@@ -91,7 +92,10 @@ def _capture_api_questions(page, timeout_ms: int = 15000) -> list[dict] | None:
 
     try:
         page.reload(wait_until="domcontentloaded", timeout=timeout_ms)
-        page.wait_for_timeout(4000)
+        # 等到接口返回为止（最多 timeout_ms），而不是固定等几秒
+        deadline = time.time() + timeout_ms / 1000
+        while not captured["seen"] and time.time() < deadline:
+            page.wait_for_timeout(250)
     except Exception as e:
         log.debug("[测试] API 拦截 reload 异常: %s", e)
 
@@ -571,7 +575,7 @@ def _select_answer(page, subject_el, answer_letters: list[str], quiz_type: str) 
         return False
 
 
-# ═══════════════ DeepSeek 答题 ═══════════════
+# ═══════════════ 题库答题 ═══════════════
 
 def _get_answer_from_bank(quiz: dict, available_letters: list) -> list[str] | None:
     """从本地题库查找答案。
@@ -580,7 +584,7 @@ def _get_answer_from_bank(quiz: dict, available_letters: list) -> list[str] | No
     再用题库答案的选项内容去匹配实际测试的选项字母。
 
     找到 → 返回答案字母列表（如 ["A"] 或 ["A", "C", "D"]）。
-    未找到 → 返回 None，调用方应跳过该题不填，并停止后续答题。
+    未找到 → 返回 None，调用方应跳过该题不填，并停止后续答题，交给用户手动作答。
     """
     from answer_bank import find_answer
 
@@ -593,12 +597,11 @@ def _get_answer_from_bank(quiz: dict, available_letters: list) -> list[str] | No
         log.info("[测试] 题库返回答案: %s", "/".join(result))
         return result
 
-    # 题库未命中 → 🔴 终止程序，让用户手动处理
+    # 题库未命中 → 停止自动答题，让用户手动处理
     log.error(
         "❌ 题库未找到答案，停止答题！\n"
         "    题目: %s\n"
-        "    选项: %s\n"
-        "    请手动作答后重新运行脚本。",
+        "    选项: %s",
         quiz.get("question", "")[:100],
         [(o["letter"], o["text"][:20]) for o in quiz.get("options", [])],
     )
@@ -766,7 +769,7 @@ def answer_exam_questions(
 
         answer_letters = _get_answer_from_bank(q, available_letters)
 
-        # ── 题库未命中 → 不填答案，停止答题（log.error 已触发终止）──
+        # ── 题库未命中 → 不填答案，停止答题 ──
         if answer_letters is None:
             log.warning("[测试] 第 %d 题未填答案，停止后续答题", question_num)
             return answered
@@ -800,7 +803,7 @@ def handle_chapter_test(page, context, default_answer: str = "A", auto_answer: b
     参数:
         page:     视频页面（智慧树主页面）
         context:  浏览器 context（用于捕获新标签页）
-        default_answer: 默认答案（题库未命中时兜底）
+        default_answer: 未使用（题库未命中时改为等待手动作答）
         auto_answer: 是否自动作答
 
     返回 True 表示成功处理了测试。
@@ -829,7 +832,22 @@ def handle_chapter_test(page, context, default_answer: str = "A", auto_answer: b
     api_questions = _capture_api_questions(exam_page)
 
     # ── 2. 在测试页面上解析所有题目（合并 API 题干 + DOM 选项）──
+    # 等题目渲染出来再解析；接口已返回题目时多等一会儿
+    try:
+        exam_page.wait_for_selector(
+            ".examPaper_subject", state="attached",
+            timeout=15000 if api_questions else 4000,
+        )
+    except Exception:
+        pass
     questions = parse_exam_questions(exam_page, api_questions=api_questions)
+    if not questions and api_questions:
+        log.warning("[测试] 接口返回了 %d 道题但页面未渲染出题目，稍后重试", len(api_questions))
+        try:
+            exam_page.close()
+        except Exception:
+            pass
+        return False
     if not questions:
         # 已做过的章节测试只能进入一次，通常 API 不会再返回题目。
         # 此时视为测试已完成，关闭测试页，让监控继续切到下一章。
@@ -858,12 +876,16 @@ def handle_chapter_test(page, context, default_answer: str = "A", auto_answer: b
     )
     log.info("[测试] 已作答 %d/%d 题", answered, len(questions))
 
-    # ── 4. 提交 ──
+    # ── 4. 提交（没答全或找不到提交按钮时不关页面，等手动完成）──
     exam_page.wait_for_timeout(1000)
-    if _submit_exam(exam_page):
+    if answered < len(questions):
+        log.warning("[测试] 只作答了 %d/%d 题，不自动提交", answered, len(questions))
+        input("[测试] 请在测试页手动答完并提交，完成后按回车继续...")
+    elif _submit_exam(exam_page):
         log.info("[测试] 测试已提交")
     else:
-        log.warning("[测试] 提交失败，可能需要手动提交")
+        log.warning("[测试] 未找到提交按钮")
+        input("[测试] 请在测试页手动提交，完成后按回车继续...")
 
     # ── 5. 等待结果页面，关闭测试标签页 ──
     exam_page.wait_for_timeout(3000)

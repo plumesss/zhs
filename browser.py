@@ -6,7 +6,7 @@ log = logging.getLogger("zhihuishu")
 
 
 def launch_browser(pw: sync_playwright, config):
-    """启动 Edge 浏览器，返回 (browser, context, page_zhihuishu, page_deepseek)"""
+    """启动 Edge 浏览器，返回 (browser, context, page_zhihuishu)"""
     browser = pw.chromium.launch(
         channel="msedge",
         headless=config.HEADLESS,
@@ -15,14 +15,13 @@ def launch_browser(pw: sync_playwright, config):
         viewport=config.VIEWPORT,
     )
     page_zhihuishu = context.new_page()
-    page_deepseek  = context.new_page()
-    return browser, context, page_zhihuishu, page_deepseek
+    return browser, context, page_zhihuishu
 
 
-def wait_login(page_zhihuishu, page_deepseek):
-    """等待用户在终端输入 Y 确认两个网页都登录完成"""
-    log.info("[登录] 请在浏览器中手动登录 智慧树 和 DeepSeek")
-    log.info("[登录] 两个网页都登录成功后，在终端输入 Y 并回车继续...")
+def wait_login(page_zhihuishu):
+    """等待用户在终端输入 Y 确认登录完成"""
+    log.info("[登录] 请在浏览器中手动登录 智慧树")
+    log.info("[登录] 登录成功后，在终端输入 Y 并回车继续...")
     while True:
         try:
             answer = input("").strip().upper()

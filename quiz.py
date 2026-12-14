@@ -165,14 +165,13 @@ def parse_quiz(page) -> dict | None:
 
 # ═══════════════ 弹窗作答 ═══════════════
 
-def answer_quiz(page, answer: str = "A", page_ds=None, use_deepseek: bool = False) -> bool:
+def answer_quiz(page, answer: str = "A") -> bool:
     """
     作答随堂练习:
     1. 解析弹窗获取题目和选项
-    2. 如启用 DeepSeek：发送题目给 DeepSeek，获取答案字母
-    3. 点击指定答案对应的 .class-question-select
-    4. 点击"提交作答"
-    5. 点击弹窗右上角 .header-icon (X) 关闭弹窗
+    2. 点击指定答案对应的 .class-question-select
+    3. 点击"提交作答"
+    4. 点击弹窗右上角 .header-icon (X) 关闭弹窗
     """
     d = _find_quiz(page)
     if d is None:
@@ -190,14 +189,9 @@ def answer_quiz(page, answer: str = "A", page_ds=None, use_deepseek: bool = Fals
 
     available_letters = [o["letter"] for o in options]
 
-    # ── 确定答案（支持多选） ──
+    # ── 确定答案 ──
     target_letters = [answer.upper().strip()]
-
-    if use_deepseek and page_ds is not None:
-        # 使用 DeepSeek 网页作答，返回字母列表
-        target_letters = _get_answer_from_deepseek(page_ds, quiz, available_letters, default=answer)
-    else:
-        log.info("[弹窗] 使用默认答案: %s", "/".join(target_letters))
+    log.info("[弹窗] 使用默认答案: %s", "/".join(target_letters))
 
     # 验证答案在选项中，过滤掉不在选项中的
     target_letters = [l for l in target_letters if l in available_letters]
@@ -287,32 +281,6 @@ def answer_quiz(page, answer: str = "A", page_ds=None, use_deepseek: bool = Fals
     return True
 
 
-def _get_answer_from_deepseek(page_ds, quiz: dict, available_letters: list, default: str = "A") -> list[str]:
-    """通过 DeepSeek 网页获取答案，失败则返回默认答案列表。
-    多选题返回多个字母，单选/判断题返回单个字母的列表。
-    """
-    try:
-        from deepseek import build_prompt, send_to_deepseek, extract_answer_letters
-
-        prompt = build_prompt(quiz)
-        log.info("[弹窗] 发送题目给 DeepSeek...")
-        reply = send_to_deepseek(page_ds, prompt)
-
-        if reply:
-            letters = extract_answer_letters(reply, available_letters)
-            if letters:
-                log.info("[弹窗] DeepSeek 返回答案: %s", "/".join(letters))
-                return letters
-            else:
-                log.warning("[弹窗] 无法从 DeepSeek 回答中提取答案字母，使用默认 %s", default)
-        else:
-            log.warning("[弹窗] DeepSeek 未返回回答，使用默认答案 %s", default)
-    except Exception as e:
-        log.warning("[弹窗] DeepSeek 对接异常: %s，使用默认答案 %s", e, default)
-
-    return [default.upper().strip()]
-
-
 def dismiss_notification(page) -> bool:
     """关闭所有当前可见的非题目弹窗（视频提示 + 课程提醒）。
 
@@ -380,8 +348,7 @@ def dismiss_notification(page) -> bool:
     return handled
 
 
-def handle_all_popups(page, default_answer: str = "A", auto_answer: bool = True,
-                      page_ds=None, use_deepseek: bool = False) -> bool:
+def handle_all_popups(page, default_answer: str = "A", auto_answer: bool = True) -> bool:
     """
     统一处理所有弹窗（通知 + 随堂练习）
     返回 True 表示处理了弹窗
@@ -392,10 +359,12 @@ def handle_all_popups(page, default_answer: str = "A", auto_answer: bool = True,
     if detect_quiz(page):
         if auto_answer:
             log.info("[弹窗] 自动作答随堂练习")
-            if answer_quiz(page, default_answer, page_ds=page_ds, use_deepseek=use_deepseek):
+            if answer_quiz(page, default_answer):
                 handled = True
         else:
             log.info("[弹窗] 检测到随堂练习，暂停等待手动作答")
+            while _find_quiz(page) is not None:
+                page.wait_for_timeout(500)
             handled = True
 
     # 再关闭普通通知弹窗

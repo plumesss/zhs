@@ -23,7 +23,6 @@ answer.docx 结构:
 """
 import json, re, logging, os
 from pathlib import Path
-from docx import Document
 
 log = logging.getLogger("zhihuishu")
 
@@ -54,6 +53,8 @@ def parse_answer_docx(docx_path: Path = DOCX_PATH) -> list[dict]:
         "answer_texts": ["对"],    # 参考答案对应的选项内容列表（用于内容匹配）
     }
     """
+    from docx import Document  # 只有从 docx 重新生成题库时才需要 python-docx
+
     doc = Document(str(docx_path))
     paragraphs = [p.text for p in doc.paragraphs]
 
@@ -286,7 +287,7 @@ def find_answer(question_text: str, options: list[dict], q_type: str = "") -> li
     q_clean = re.sub(r'[（(].*?[）)]', '', q_clean)  # 去掉括号内容
     q_clean = re.sub(r'[（）()\s]', '', q_clean)
 
-    # ── 第一轮：高精度匹配（相似度 > 0.6）──
+    # ── 高精度匹配（相似度 >= 0.8，低于此值视为题库里没有这道题）──
     best_match = None
     best_score = 0.0
 
@@ -300,7 +301,7 @@ def find_answer(question_text: str, options: list[dict], q_type: str = "") -> li
             best_score = score
             best_match = entry
 
-    if best_match is None or best_score < 0.4:
+    if best_match is None or best_score < 0.8:
         log.warning("[题库] 未找到匹配题目 (最高相似度: %.2f)", best_score)
         log.debug("[题库] 查找题干: %s", question_text[:80])
         return None

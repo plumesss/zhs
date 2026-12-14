@@ -4,6 +4,15 @@ import time, logging
 log = logging.getLogger("zhihuishu")
 
 
+def _wait_course_page(page):
+    """点击课程后等待页面跳转；视频页可能一直有网络请求，等不到空闲不算失败"""
+    try:
+        page.wait_for_load_state("networkidle", timeout=15000)
+    except Exception:
+        pass
+    page.wait_for_timeout(2000)
+
+
 def enter_course(page, name: str):
     """在共享课下点击目标课程进入学习"""
     current_url = page.url
@@ -57,8 +66,7 @@ def enter_course(page, name: str):
                         card = course_name_els.nth(i).locator("..")
                         card.click()
                         log.info("[课程] 已点击课程卡片，等待页面跳转...")
-                        page.wait_for_load_state("networkidle", timeout=15000)
-                        page.wait_for_timeout(2000)
+                        _wait_course_page(page)
                         return True
                 except Exception as e:
                     log.debug("[课程] 点击课程卡片异常: %s", e)
@@ -78,8 +86,7 @@ def enter_course(page, name: str):
                     if name in txt:
                         log.info("[课程] 找到课程 (dt): %s", txt.strip()[:50])
                         dt_els.nth(i).click()
-                        page.wait_for_load_state("networkidle", timeout=15000)
-                        page.wait_for_timeout(2000)
+                        _wait_course_page(page)
                         return True
                 except Exception:
                     continue
@@ -92,8 +99,7 @@ def enter_course(page, name: str):
         if text_match.count() > 0:
             log.info("[课程] 通过文本匹配点击课程")
             text_match.first.click()
-            page.wait_for_load_state("networkidle", timeout=15000)
-            page.wait_for_timeout(2000)
+            _wait_course_page(page)
             return True
     except Exception:
         pass
@@ -127,13 +133,13 @@ def set_speed(page, speed: float):
 
     # ── UI 同步 ──
     try:
-        for sel in [".vjs-playback-rate", "button:has-text('倍速')", "span:has-text('倍速')", "div:has-text('倍速')"]:
+        for sel in [".vjs-playback-rate", "button:has-text('倍速')", "span:has-text('倍速')", "div:text('倍速')"]:
             btn = page.locator(sel)
             if btn.count() > 0:
                 btn.first.click()
                 page.wait_for_timeout(300)
                 speed_str = f"{speed:g}"
-                for msel in [f"li:has-text('{speed_str}')", f"div:has-text('{speed_str}')", f"span:has-text('{speed_str}')"]:
+                for msel in [f"li:has-text('{speed_str}')", f"div:text('{speed_str}')", f"span:has-text('{speed_str}')"]:
                     target = page.locator(msel)
                     if target.count() > 0:
                         target.first.click()
@@ -172,6 +178,12 @@ def click_play(page):
         # 兜底：含 播放 文字的按钮
         "button:has-text('播放')",
     ]
+    # 播放按钮是播放/暂停切换键，视频已在播放时再点会把它点停
+    try:
+        if page.evaluate("(() => { const v = document.querySelector('video'); return !!v && !v.paused; })()") is True:
+            return
+    except Exception:
+        pass
     try:
         for sel in play_selectors:
             btn = page.locator(sel)
@@ -202,6 +214,7 @@ def get_video_info(page) -> dict:
             duration:    v.duration   || 0,
             ended:       v.ended,
             paused:      v.paused,
+            rate:        v.playbackRate,
         };
     }""")
 
@@ -456,7 +469,7 @@ def switch_next_chapter(page, skip_test: bool = False) -> bool:
     candidates = [
         "button:has-text('下一节')",
         "span:has-text('下一节')",
-        "div:has-text('下一节')",
+        "div:text('下一节')",
         "[class*='nextBtn']",
         "[class*='btn-next']",
         ".vjs-next-btn",
