@@ -22,6 +22,7 @@
 所以 enter_test() 必须捕获新 page，后续所有操作在新 page 上执行。
 """
 import html, logging, time, re
+import runtime
 
 log = logging.getLogger("zhihuishu")
 
@@ -95,6 +96,7 @@ def _capture_api_questions(page, timeout_ms: int = 15000) -> list[dict] | None:
         # 等到接口返回为止（最多 timeout_ms），而不是固定等几秒
         deadline = time.time() + timeout_ms / 1000
         while not captured["seen"] and time.time() < deadline:
+            runtime.checkpoint()
             page.wait_for_timeout(250)
     except Exception as e:
         log.debug("[测试] API 拦截 reload 异常: %s", e)
@@ -729,6 +731,7 @@ def answer_exam_questions(
     total = len(questions)
 
     for q_idx, q in enumerate(questions):
+        runtime.checkpoint()
         question_num = q_idx + 1
 
         log.info(
@@ -863,7 +866,7 @@ def handle_chapter_test(page, context, default_answer: str = "A", auto_answer: b
     # ── 3. 作答 ──
     if not auto_answer:
         log.info("[测试] 自动答题已关闭，等待手动完成...")
-        input("[测试] 完成后按回车继续...")
+        runtime.request_user("请手动完成章节测试并提交，完成后继续。")
         try:
             exam_page.close()
         except Exception:
@@ -878,14 +881,15 @@ def handle_chapter_test(page, context, default_answer: str = "A", auto_answer: b
 
     # ── 4. 提交（没答全或找不到提交按钮时不关页面，等手动完成）──
     exam_page.wait_for_timeout(1000)
+    runtime.checkpoint()
     if answered < len(questions):
         log.warning("[测试] 只作答了 %d/%d 题，不自动提交", answered, len(questions))
-        input("[测试] 请在测试页手动答完并提交，完成后按回车继续...")
+        runtime.request_user("题目未全部作答，请在测试页手动答完并提交，完成后继续。")
     elif _submit_exam(exam_page):
         log.info("[测试] 测试已提交")
     else:
         log.warning("[测试] 未找到提交按钮")
-        input("[测试] 请在测试页手动提交，完成后按回车继续...")
+        runtime.request_user("未找到提交按钮，请在测试页手动提交，完成后继续。")
 
     # ── 5. 等待结果页面，关闭测试标签页 ──
     exam_page.wait_for_timeout(3000)

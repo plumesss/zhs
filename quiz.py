@@ -353,6 +353,8 @@ def handle_all_popups(page, default_answer: str = "A", auto_answer: bool = True)
     统一处理所有弹窗（通知 + 随堂练习）
     返回 True 表示处理了弹窗
     """
+    from runtime import checkpoint
+    checkpoint()
     handled = False
 
     # 先识别随堂练习，避免把包含题目内容的自定义 modal 误判为通知。
@@ -363,8 +365,12 @@ def handle_all_popups(page, default_answer: str = "A", auto_answer: bool = True)
                 handled = True
         else:
             log.info("[弹窗] 检测到随堂练习，暂停等待手动作答")
+            from runtime import checkpoint, notify
+            notify('manual_quiz', message='请在浏览器中完成随堂题；弹窗关闭后将自动继续。')
             while _find_quiz(page) is not None:
+                checkpoint()
                 page.wait_for_timeout(500)
+            notify('running')
             handled = True
 
     # 再关闭普通通知弹窗

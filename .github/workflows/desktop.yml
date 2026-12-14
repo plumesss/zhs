@@ -1,0 +1,116 @@
+name: Desktop apps
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish tested installers as a GitHub prerelease'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: x64
+            label: Windows-x64
+          - os: macos-15
+            arch: arm64
+            label: macOS-arm64
+          - os: macos-15-intel
+            arch: x64
+            label: macOS-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: '1'
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          architecture: ${{ matrix.arch }}
+          cache: pip
+          cache-dependency-path: 'requirements*.txt'
+      - name: Install desktop dependencies
+        run: python -m pip install -r requirements-build.txt
+      - name: Ensure local Edge is available
+        run: python -c "from platform_support import edge_executable; print(edge_executable()); assert edge_executable(), 'Install Microsoft Edge on the runner'"
+      - name: Run regression and real Edge fixture tests
+        run: python -m unittest discover -s tests -v
+      - name: Build Windows portable app
+        if: runner.os == 'Windows'
+        run: python scripts/build_windows.py
+      - name: Build macOS app
+        if: runner.os == 'macOS'
+        run: python scripts/build_macos.py
+      - name: Test bundled app on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $output = Join-Path $PWD 'build/packaged-check'
+          $process = Start-Process -FilePath 'dist/Zhike/Zhike.exe' -ArgumentList '--self-check', $output -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "Self-check exited with $($process.ExitCode)" }
+          $check = Get-Content "$output/packaged-check.json" -Raw | ConvertFrom-Json
+          if (-not $check.ok -or -not $check.packaged) { throw 'Packaged check did not pass' }
+      - name: Test bundled app on macOS
+        if: runner.os == 'macOS'
+        run: |
+          codesign --verify --deep --strict 'dist/知课.app'
+          'dist/知课.app/Contents/MacOS/Zhike' --self-check "$PWD/build/packaged-check"
+          python -c "import json; c=json.load(open('build/packaged-check/packaged-check.json')); assert c['ok'] and c['packaged']"
+      - name: Package tested app
+        run: python scripts/package_app.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Zhike-${{ matrix.label }}
+          path: release/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Checks-${{ matrix.label }}
+          path: build/packaged-check/*
+          if-no-files-found: ignore
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Zhike-*
+          path: release
+          merge-multiple: true
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const version = fs.readFileSync('platform_support.py', 'utf8').match(/VERSION = '([^']+)'/)[1];
+            const tag = 'v' + version;
+            const {owner, repo} = context.repo;
+            let release;
+            try { release = (await github.rest.repos.getReleaseByTag({owner, repo, tag})).data; }
+            catch (error) { if (error.status !== 404) throw error; }
+            if (!release) release = (await github.rest.repos.createRelease({owner, repo, tag_name: tag,
+              target_commitish: context.sha, name: '知课 ' + version + ' · Windows & macOS', prerelease: true,
+              body: 'Windows 10/11 x64 和 macOS 14+ 桌面版。Windows 完整解压 ZIP 后运行 Zhike.exe；Mac 按芯片下载 arm64 或 x64 DMG。需要本机 Edge。构建通过本地视频夹具测试，尚未验证真实课程完成记录。应用未购买 Windows 代码签名 / Apple Developer ID 签名与公证。'})).data;
+            const existing = (await github.rest.repos.listReleaseAssets({owner, repo, release_id: release.id})).data;
+            for (const name of fs.readdirSync('release')) {
+              const old = existing.find(a => a.name === name);
+              if (old) await github.rest.repos.deleteReleaseAsset({owner, repo, asset_id: old.id});
+              await github.rest.repos.uploadReleaseAsset({owner, repo, release_id: release.id, name,
+                data: fs.readFileSync('release/' + name)});
+            }

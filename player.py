@@ -1,5 +1,6 @@
 ﻿"""智慧树自动播放 - 视频播放控制"""
 import time, logging
+import runtime
 
 log = logging.getLogger("zhihuishu")
 
@@ -255,6 +256,7 @@ def _wait_video_change(page, before, timeout: float = 3.0) -> bool:
     """轮询等待视频签名变化"""
     deadline = time.time() + timeout
     while time.time() < deadline:
+        runtime.checkpoint()
         page.wait_for_timeout(300)
         if _video_changed(before, _video_signature(page)):
             return True
@@ -283,6 +285,7 @@ def wait_video_ready(page, timeout: float = 8.0) -> bool:
     """轮询等待视频可播放"""
     deadline = time.time() + timeout
     while time.time() < deadline:
+        runtime.checkpoint()
         try:
             st = page.evaluate("""() => {
                 const v = document.querySelector('video');

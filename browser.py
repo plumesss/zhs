@@ -1,6 +1,8 @@
-﻿"""智慧树自动播放 - 浏览器启动与登录"""
+"""智慧树自动播放 - 浏览器启动与登录"""
 import os, logging, time
 from playwright.sync_api import sync_playwright
+import runtime
+from platform_support import edge_launch_options
 
 log = logging.getLogger("zhihuishu")
 
@@ -8,7 +10,7 @@ log = logging.getLogger("zhihuishu")
 def launch_browser(pw: sync_playwright, config):
     """启动 Edge 浏览器，返回 (browser, context, page_zhihuishu)"""
     browser = pw.chromium.launch(
-        channel="msedge",
+        **edge_launch_options(),
         headless=config.HEADLESS,
     )
     context = browser.new_context(
@@ -20,6 +22,9 @@ def launch_browser(pw: sync_playwright, config):
 
 def wait_login(page_zhihuishu):
     """等待用户在终端输入 Y 确认登录完成"""
+    if runtime.current() is not None:
+        runtime.request_user('请在 Edge 中完成智慧树登录，然后点击“已登录，继续”。', 'login')
+        return
     log.info("[登录] 请在浏览器中手动登录 智慧树")
     log.info("[登录] 登录成功后，在终端输入 Y 并回车继续...")
     while True:

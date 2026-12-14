@@ -1,8 +1,14 @@
-# 智慧树播放工具 · 修复版
+# 知课 · Windows / Mac 课程助手
 
 基于 [smograin/zhs](https://github.com/smograin/zhs) 的修复版本。本仓库移除了 DeepSeek 网页交互及相关代码，保留原来的 Edge 浏览器、手动登录、配置文件和本地题库流程。
 
-## 下载与运行
+## 桌面应用（推荐）
+
+从 [Releases](https://github.com/plumesss/zhs/releases) 下载 Windows x64 ZIP 或 Mac 对应芯片的 DMG。无需安装 Python，需安装本机 Edge。填写课程、开始学习并手动登录后，在应用内点击继续；暂停、停止、进度和提醒均在应用中处理。
+
+Windows 请完整解压再运行 Zhike.exe，不能只复制一个 exe。Mac 分为 Apple Silicon 和 Intel 两种包。详细使用、构建及测试说明见 [桌面版说明](DESKTOP_APP.md)。应用未购买发布者签名或 Apple 公证。
+
+## 命令行源码下载与运行
 
 需要 Python 3.10 或更新版本，以及已安装的 [Microsoft Edge](https://www.microsoft.com/edge/download)。程序会打开可见的浏览器窗口，不能仅通过打开 GitHub 网页运行。
 
@@ -45,7 +51,7 @@
 
 5. 在打开的 Edge 中手动登录智慧树，登录完成后回到终端输入 `Y` 并回车。按 `Ctrl+C` 可停止程序。
 
-程序固定使用本机 Edge（`channel="msedge"`），没有更改为其他浏览器，也没有增加登录态持久化。每次运行需要按上述流程登录。
+程序使用本机 Edge，自动检测系统或用户安装位置；找不到时使用 Playwright 的 Edge 通道（`channel="msedge"`），没有更改为其他浏览器，也没有增加登录态持久化。每次运行需要按上述流程登录。
 
 ## 配置
 
@@ -92,7 +98,7 @@ python -m pip install python-docx
 python -m unittest discover -s tests -v
 ```
 
-23 项单元测试通过。上一轮在本地假页面上完成了 Edge 播放及选择器检查；尚未使用真实账号登录智慧树验证。
+回归测试涵盖播放、答题、桌面控制和两端 Edge 路径检测。GitHub Actions 分别构建 Windows 和 Mac，并对打包程序运行本地视频夹具检查；尚未使用真实账号登录智慧树验证。
 
 - 平台自动切集可能与脚本切集冲突，首次运行请观察前几节是否跳节。
 - 还没有依据平台完成标记确认学习完成，也没有自动定位首个未完成小节。请核对平台实际记录。

@@ -1,0 +1,172 @@
+"""Desktop integration checks. Requires optional desktop dependencies and local Edge."""
+import os
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+
+try:
+    from PySide6.QtCore import QSettings, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+except ImportError:
+    raise unittest.SkipTest('Install requirements-desktop.txt for desktop tests')
+
+from desktop import MainWindow, PlayerWorker
+import runtime
+from platform_support import edge_executable, edge_launch_options
+
+
+class DesktopTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.settings = QSettings(str(Path(self.temp.name) / 'test.ini'), QSettings.Format.IniFormat)
+        self.window = MainWindow(self.settings)
+        self.window.show()
+        QTest.qWait(60)
+
+    def tearDown(self):
+        if self.window.worker:
+            self.window.stop_run()
+            self.wait_for(lambda: self.window.worker is None, 35000)
+        self.window.close()
+        self.app.processEvents()
+        self.temp.cleanup()
+
+    def wait_for(self, predicate, timeout=6000):
+        deadline = time.monotonic() + timeout / 1000
+        while time.monotonic() < deadline:
+            self.app.processEvents()
+            if predicate():
+                return
+            # QTest.qWait holds the Python GIL here and starves lazy imports on QThread.
+            time.sleep(0.025)
+        self.fail('Timed out waiting for desktop state: ' + self.window.state)
+
+    def click(self, button):
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+
+    def test_idle_layout_and_empty_course_validation(self):
+        self.assertFalse(self.window.pause_button.isEnabled())
+        self.assertFalse(self.window.stop_button.isEnabled())
+        self.assertTrue(self.window.continue_button.isHidden())
+        output = Path(__file__).resolve().parents[2] / 'artifacts' / 'mac-qa'
+        output.mkdir(parents=True, exist_ok=True)
+        self.assertTrue(self.window.grab().save(str(output / 'desktop-preview.png')))
+        self.window.course.clear()
+        self.click(self.window.start_button)
+        self.assertIsNone(self.window.worker)
+        self.assertIn('填写课程', self.window.status_title.text())
+
+    def test_worker_failure_restores_controls(self):
+        def failing(settings):
+            raise RuntimeError('测试连接失败，请重试')
+        self.window.worker_factory = lambda settings: PlayerWorker(settings, failing)
+        self.click(self.window.start_button)
+        self.wait_for(lambda: self.window.worker is None)
+        self.assertTrue(self.window.start_button.isEnabled())
+        self.assertIn('需要检查', self.window.badge.text())
+        self.assertIn('测试连接失败', self.window.description.text())
+        self.assertFalse(self.window.pause_button.isEnabled())
+
+    def test_stopping_cancels_before_exam_answers_are_clicked(self):
+        from unittest.mock import Mock, patch
+        from exam import answer_exam_questions
+        control = runtime.Controller()
+        control.stop()
+        token = runtime.bind(control)
+        try:
+            with patch('exam._select_answer') as select:
+                with self.assertRaises(runtime.RunStopped):
+                    answer_exam_questions(Mock(), [{'type': '单选题'}])
+                select.assert_not_called()
+        finally:
+            runtime.unbind(token)
+
+    def test_close_while_waiting_for_login_stops_worker(self):
+        completed = threading.Event()
+        def waiting(settings):
+            try:
+                runtime.request_user('本地测试：等待登录', 'login')
+            finally:
+                completed.set()
+        self.window.worker_factory = lambda settings: PlayerWorker(settings, waiting)
+        self.click(self.window.start_button)
+        self.wait_for(lambda: self.window.state == 'request')
+        self.assertFalse(self.window.continue_button.isHidden())
+        self.window.close()
+        self.wait_for(lambda: self.window.worker is None)
+        self.assertTrue(completed.is_set())
+        self.assertFalse(self.window.isVisible())
+
+    @unittest.skipUnless(edge_executable(), 'Local Edge required')
+    def test_real_edge_login_confirmation_pause_resume_stop(self):
+        evidence = {'closed': False, 'paused': False, 'resumed': False}
+        main_thread = threading.get_ident()
+
+        def local_browser(settings):
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(**edge_launch_options(), headless=True)
+                try:
+                    page = browser.new_page()
+                    evidence['worker_thread'] = threading.get_ident()
+                    page.set_content('''<canvas id="c" width="320" height="180"></canvas>
+                    <video muted autoplay></video><script>
+                    const canvas=document.querySelector('canvas');
+                    let frame=0;
+                    setInterval(() => {const ctx=canvas.getContext('2d');
+                    ctx.fillStyle=++frame%2?'green':'white';ctx.fillRect(0,0,320,180)}, 50);
+                    document.querySelector('video').srcObject=canvas.captureStream(10);
+                    </script>''')
+                    page.wait_for_function("!document.querySelector('video').paused")
+                    control = runtime.current()
+                    control.page = page
+                    notify = control.notify
+                    def observe(kind, data):
+                        if kind == 'paused':
+                            evidence['paused'] = page.evaluate("document.querySelector('video').paused")
+                        if kind == 'running' and evidence['paused']:
+                            evidence['resumed'] = page.evaluate("!document.querySelector('video').paused")
+                        notify(kind, data)
+                    control.notify = observe
+                    runtime.request_user('本地测试：确认浏览器连接', 'login')
+                    while True:
+                        runtime.checkpoint()
+                        page.wait_for_timeout(50)
+                finally:
+                    browser.close()
+                    evidence['closed'] = not browser.is_connected()
+
+        self.window.worker_factory = lambda settings: PlayerWorker(settings, local_browser)
+        self.window.course.setText('本地浏览器验证')
+        self.click(self.window.start_button)
+        self.wait_for(lambda: self.window.state == 'request', 20000)
+        self.assertFalse(self.window.start_button.isEnabled())
+        self.assertFalse(self.window.pause_button.isEnabled())
+        self.click(self.window.continue_button)
+        self.wait_for(lambda: self.window.state == 'running')
+        self.click(self.window.pause_button)
+        self.wait_for(lambda: self.window.state == 'paused')
+        self.assertTrue(evidence['paused'])
+        self.click(self.window.pause_button)
+        self.wait_for(lambda: self.window.state == 'running')
+        self.assertTrue(evidence['resumed'])
+        self.click(self.window.stop_button)
+        self.wait_for(lambda: self.window.worker is None, 10000)
+        self.assertTrue(evidence['closed'])
+        self.assertNotEqual(evidence['worker_thread'], main_thread)
+        self.assertIn('已停止', self.window.badge.text())
+        self.assertTrue(self.window.start_button.isEnabled())
+        self.assertEqual(self.settings.value('course'), '本地浏览器验证')
+
+
+if __name__ == '__main__':
+    unittest.main()

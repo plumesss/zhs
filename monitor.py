@@ -1,5 +1,6 @@
 """智慧树自动播放 - 监控循环（视频进度 + 弹窗处理）"""
 import time, logging
+import runtime
 from quiz import handle_all_popups
 from exam import handle_chapter_test, is_exam_page, next_item_is_test
 from player import click_play, get_video_info, set_speed, switch_next_chapter, wait_video_ready
@@ -12,6 +13,7 @@ def resume_playback(page, max_wait: float = 5.0) -> bool:
     click_play(page)
     deadline = time.time() + max_wait
     while time.time() < deadline:
+        runtime.checkpoint()
         page.wait_for_timeout(300)
         try:
             if not page.evaluate("document.querySelector('video')?.paused ?? true"):
@@ -50,6 +52,7 @@ def monitor_and_advance(
 
     while True:
         time.sleep(poll_interval)
+        runtime.checkpoint()
 
         # ── 弹窗检测（最高优先级，视频暂停等弹窗关闭）──
         popup_handled = handle_all_popups(
@@ -104,6 +107,7 @@ def monitor_and_advance(
         ended = info["ended"]
         paused = info["paused"]
         sec = int(cur)
+        runtime.notify('progress', current=cur, duration=dur, episode=episode, paused=paused)
 
         # ── 倍速保持（播放器重置倍速后重新设置）──
         rate = info.get("rate")
