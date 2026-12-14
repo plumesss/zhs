@@ -12,7 +12,7 @@
 | Mac，Apple Silicon（M 系列） | macOS-arm64.dmg | 打开 DMG，将知课拖到 Applications |
 | Mac，Intel 芯片 | macOS-x64.dmg | 打开 DMG，将知课拖到 Applications |
 
-Mac 最低 macOS 14。Windows ARM、32 位 Windows 未提供专用包。版本未购买 Windows 代码签名或 Apple Developer ID 签名与公证，系统可能提示无法验证发布者。Mac 如被拦截，可在“系统设置 → 隐私与安全性”中查看对该应用的提示；公司管理设备需按管理员规定处理。
+发布页实际出现对应文件后即可下载；Intel Mac 云端构建尚未完成时请等待对应 x64 文件。Mac 最低 macOS 14。Windows ARM、32 位 Windows 未提供专用包。版本未购买 Windows 代码签名或 Apple Developer ID 签名与公证，系统可能提示无法验证发布者。Mac 如被拦截，可在“系统设置 → 隐私与安全性”中查看对该应用的提示；公司管理设备需按管理员规定处理。
 
 ## 使用
 
@@ -47,7 +47,7 @@ Mac（在目标芯片的 Mac 上构建）：
 
     python scripts/package_app.py
 
-输出在 release/。不能在 Mac 上直接生成 Windows exe；GitHub Actions 的 Desktop apps 工作流分别在原生 Windows、Apple Silicon Mac、Intel Mac 上构建和验证。日常 push 只上传 Actions 产物；手动运行工作流并勾选 publish，全部平台通过后才发布预览版到 Releases。
+输出在 release/。不能在 Mac 上直接生成 Windows exe；GitHub Actions 的 Desktop apps 工作流分别在原生 Windows、Apple Silicon Mac、Intel Mac 上构建和验证。日常 push 只上传 Actions 产物；手动运行工作流并勾选 publish，各平台通过自检后分别上传预览包到 Releases；某个平台排队不会阻挡其他下载。
 
 ## 验证与限制
 

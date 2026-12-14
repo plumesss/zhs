@@ -10,7 +10,7 @@ on:
         type: boolean
         default: false
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     name: ${{ matrix.label }}
@@ -84,36 +84,8 @@ jobs:
           name: Checks-${{ matrix.label }}
           path: build/packaged-check/*
           if-no-files-found: ignore
-  publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - name: Publish this tested installer
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        uses: actions/github-script@v7
         with:
-          pattern: Zhike-*
-          path: release
-          merge-multiple: true
-      - uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            const version = fs.readFileSync('platform_support.py', 'utf8').match(/VERSION = '([^']+)'/)[1];
-            const tag = 'v' + version;
-            const {owner, repo} = context.repo;
-            let release;
-            try { release = (await github.rest.repos.getReleaseByTag({owner, repo, tag})).data; }
-            catch (error) { if (error.status !== 404) throw error; }
-            if (!release) release = (await github.rest.repos.createRelease({owner, repo, tag_name: tag,
-              target_commitish: context.sha, name: '知课 ' + version + ' · Windows & macOS', prerelease: true,
-              body: 'Windows 10/11 x64 和 macOS 14+ 桌面版。Windows 完整解压 ZIP 后运行 Zhike.exe；Mac 按芯片下载 arm64 或 x64 DMG。需要本机 Edge。构建通过本地视频夹具测试，尚未验证真实课程完成记录。应用未购买 Windows 代码签名 / Apple Developer ID 签名与公证。'})).data;
-            const existing = (await github.rest.repos.listReleaseAssets({owner, repo, release_id: release.id})).data;
-            for (const name of fs.readdirSync('release')) {
-              const old = existing.find(a => a.name === name);
-              if (old) await github.rest.repos.deleteReleaseAsset({owner, repo, asset_id: old.id});
-              await github.rest.repos.uploadReleaseAsset({owner, repo, release_id: release.id, name,
-                data: fs.readFileSync('release/' + name)});
-            }
+          script: await require('./scripts/publish_release.cjs')({github, context})
