@@ -112,6 +112,16 @@ class CatalogBrowserTests(unittest.TestCase):
             self.assertEqual([data['key'] for kind,data in events if kind=='lesson'],['id:v1'])
         finally:runtime.unbind(token)
 
+    def test_marker_advances_before_old_ended_video_is_replaced(self):
+        items=read_catalog(self.page)
+        session=LessonSession(self.page,'本地课',items,items[0],'continuous')
+        self.page.locator(items[1]['selector']).click()
+        self.assertEqual(self.page.evaluate('window.videoLesson'),'v1')
+        self.assertTrue(session.observe())
+        self.assertEqual(session.current['key'],'id:v2')
+        self.assertEqual(self.page.evaluate('window.videoLesson'),'v2')
+        self.assertEqual(self.page.evaluate('window.clicks'),['v2'])
+
     def test_missing_resume_reopens_picker_and_does_not_guess(self):
         control=runtime.Controller();control.page=self.page
         record=dict(key='deleted',course_key=course_key(self.page.url,'本地课'))

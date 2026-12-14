@@ -14,7 +14,44 @@ class LessonSession:
         self.mode = mode
         self.start_key = selected['key']
         self.recorded = None
+        self.capture_player()
         self.record()
+
+    def capture_player(self):
+        self.page.evaluate("""() => {
+          if(window.__zhikeMetadataCount===undefined) {
+            window.__zhikeMetadataCount=0;
+            document.addEventListener('loadedmetadata', event => {
+              if(event.target===document.querySelector('video')) window.__zhikeMetadataCount++;
+            },true);
+          }
+          const v=document.querySelector('video');
+          window.__zhikeObservedPlayer={video:v,src:v?.currentSrc,stream:v?.srcObject,count:window.__zhikeMetadataCount};
+        }""")
+
+    def confirm_external(self, current):
+        # Some sites update the directory marker before replacing the old,
+        # ended video. Do not use that old video's end state for the new lesson.
+        for _ in range(100):
+            runtime.checkpoint()
+            pause_video(self.page)
+            ready=self.page.evaluate("""() => {
+              const v=document.querySelector('video'), old=window.__zhikeObservedPlayer;
+              return !!(v && old && v.readyState>=1 &&
+                (v!==old.video || v.currentSrc!==old.src || v.srcObject!==old.stream || window.__zhikeMetadataCount>old.count));
+            }""")
+            actual=active_lesson(self.page)
+            if actual and actual['key'] != current['key']:
+                raise CatalogError('平台连续切换了小节，请重新选择起点。')
+            if ready and actual:
+                self.capture_player()
+                self.current=current
+                self.record()
+                from player import click_play
+                click_play(self.page)
+                return
+            self.page.wait_for_timeout(150)
+        raise CatalogError('目录已切换，但尚未确认新视频加载完成，请重新连接。')
 
     def record(self):
         if self.current['key'] == self.recorded:
@@ -41,8 +78,8 @@ class LessonSession:
             pause_video(self.page)
             runtime.notify('notice', message='所选小节已结束，平台切换后已停止。')
             return False
-        self.current = current
-        self.record()
+        if current['key'] != self.current['key']:
+            self.confirm_external(current)
         return True
 
     def advance(self, after_test=False):
@@ -53,8 +90,7 @@ class LessonSession:
         if actual is None:
             raise CatalogError('目录当前项无法识别，已停止切换，避免跳错小节。')
         if actual['key'] != self.current['key']:
-            self.current = actual
-            self.record()
+            self.confirm_external(actual)
             return True
         items = read_catalog(self.page)
         indexes = [i for i, item in enumerate(items) if item['key'] == actual['key']]
@@ -66,6 +102,7 @@ class LessonSession:
             return False
         self.items = items
         self.current = select_lesson(self.page, items[index])
+        self.capture_player()
         self.record()
         return True
 
