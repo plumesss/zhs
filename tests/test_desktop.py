@@ -54,6 +54,7 @@ class DesktopTests(unittest.TestCase):
         QTest.mouseClick(button, Qt.MouseButton.LeftButton)
 
     def test_idle_layout_and_empty_course_validation(self):
+        self.assertTrue(all(self.window.course.fontMetrics().inFontUcs4(ord(c)) for c in '知课学习Windows0123'))
         self.assertFalse(self.window.pause_button.isEnabled())
         self.assertFalse(self.window.stop_button.isEnabled())
         self.assertTrue(self.window.continue_button.isHidden())

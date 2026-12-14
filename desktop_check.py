@@ -80,6 +80,7 @@ def run_check(output):
                 finish(False, 'Timed out: ' + window.logs.toPlainText())
             return
         if stage[0] == 'idle':
+            evidence['ui_characters_renderable'] = all(window.course.fontMetrics().inFontUcs4(ord(c)) for c in '知课学习Windows0123')
             window.grab().save(str(output / 'packaged-preview.png'))
             window.start_button.click()
             stage[0] = 'login'
@@ -99,7 +100,7 @@ def run_check(output):
             stage[0] = 'stopping'
         elif stage[0] == 'stopping' and window.worker is None:
             evidence['controls_restored'] = window.start_button.isEnabled()
-            checks = ['browser_closed', 'video_paused', 'video_resumed', 'login_button',
+            checks = ['ui_characters_renderable', 'browser_closed', 'video_paused', 'video_resumed', 'login_button',
                       'duplicate_start_blocked', 'controls_restored']
             ok = all(evidence.get(key) for key in checks) and evidence.get('bank_questions') == 90
             finish(ok, '' if ok else window.logs.toPlainText())
