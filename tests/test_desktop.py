@@ -142,7 +142,9 @@ class DesktopTests(unittest.TestCase):
                         runtime.checkpoint()
                         page.wait_for_timeout(50)
                 finally:
+                    closed_at = time.monotonic()
                     browser.close()
+                    evidence['close_seconds'] = round(time.monotonic() - closed_at, 2)
                     evidence['closed'] = not browser.is_connected()
 
         self.window.worker_factory = lambda settings: PlayerWorker(settings, local_browser)
@@ -160,7 +162,8 @@ class DesktopTests(unittest.TestCase):
         self.wait_for(lambda: self.window.state == 'running')
         self.assertTrue(evidence['resumed'])
         self.click(self.window.stop_button)
-        self.wait_for(lambda: self.window.worker is None, 10000)
+        # Hosted Windows Edge can take about 16 seconds to finish browser.close().
+        self.wait_for(lambda: self.window.worker is None, 35000)
         self.assertTrue(evidence['closed'])
         self.assertNotEqual(evidence['worker_thread'], main_thread)
         self.assertIn('已停止', self.window.badge.text())

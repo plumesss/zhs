@@ -46,7 +46,9 @@ def run_check(output):
                     runtime.checkpoint()
                     page.wait_for_timeout(50)
             finally:
+                closed_at = time.monotonic()
                 browser.close()
+                evidence['browser_close_seconds'] = round(time.monotonic() - closed_at, 2)
                 evidence['browser_closed'] = not browser.is_connected()
 
     settings = QSettings(str(output / 'self-check.ini'), QSettings.Format.IniFormat)
