@@ -22,6 +22,7 @@ module.exports = async ({github, context}) => {
     const old = existing.find(a => a.name === name);
     if (old) await github.rest.repos.deleteReleaseAsset({owner, repo, asset_id: old.id});
     await github.rest.repos.uploadReleaseAsset({owner, repo, release_id: release.id, name,
+      headers: {'content-type': name.endsWith('.json') ? 'application/json' : 'application/octet-stream'},
       data: fs.readFileSync('release/' + name)});
   }
 };
