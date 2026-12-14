@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import sys
 
-VERSION = '0.3.0'
+VERSION = '0.3.1'
 
 
 def _registered_edge():
