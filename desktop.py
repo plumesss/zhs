@@ -1,4 +1,5 @@
 """Cross-platform desktop client; browser operations stay on one worker thread."""
+import json
 import logging
 import math
 from pathlib import Path
@@ -13,6 +14,8 @@ from PySide6.QtWidgets import (
 )
 import config
 import runtime
+from course_catalog import bookmark_slot, normalized
+from desktop_catalog import CatalogDialog
 
 from platform_support import VERSION, edge_executable, platform_label
 REPOSITORY = 'https://github.com/plumesss/zhs'
@@ -114,10 +117,12 @@ class MainWindow(QMainWindow):
         self.worker = None
         self.state = 'idle'
         self.closing = False
+        self.catalog_dialog = None
+        self.current_lesson = None
         self.setWindowTitle('知课 · 本地课程助手')
         self.setWindowIcon(app_icon())
-        self.resize(1100, 780)
-        self.setMinimumSize(960, 720)
+        self.resize(1100, 820)
+        self.setMinimumSize(980, 760)
         self.build_ui()
         self.apply_style()
 
@@ -199,7 +204,7 @@ class MainWindow(QMainWindow):
         settings_box.addWidget(self.auto)
         settings_box.addWidget(label('章节测试使用本地题库；随堂题默认选 A，答案可能不正确。', 'smallMuted', True))
         settings_box.addStretch()
-        self.start_button = QPushButton('开始学习   →')
+        self.start_button = QPushButton('连接课程，选择起点 →')
         self.start_button.setObjectName('primary')
         self.start_button.setMinimumHeight(46)
         self.start_button.clicked.connect(self.start_run)
@@ -214,6 +219,15 @@ class MainWindow(QMainWindow):
         self.pause_button.clicked.connect(self.toggle_pause)
         self.stop_button.clicked.connect(self.stop_run)
         settings_box.addLayout(controls)
+        self.resume_button = QPushButton('继续上次播放')
+        self.resume_button.setMinimumHeight(34)
+        self.resume_button.clicked.connect(lambda: self.start_run(True))
+        settings_box.addWidget(self.resume_button)
+        self.resume_label = label('', 'smallMuted')
+        self.resume_label.setTextFormat(Qt.TextFormat.PlainText)
+        settings_box.addWidget(self.resume_label)
+        self.course.textChanged.connect(self.update_resume)
+        self.update_resume()
         top.addWidget(settings_card)
         status_card = card()
         status_box = QVBoxLayout(status_card)
@@ -223,14 +237,15 @@ class MainWindow(QMainWindow):
         status_box.addSpacing(16)
         self.status_title = label('从一门课程开始', 'statusTitle', True)
         status_box.addWidget(self.status_title)
-        self.description = label('点击左侧“开始学习”，应用会打开 Edge。完成登录后，回到这里继续。', 'muted', True)
+        self.description = label('连接 Edge 并完成登录后，在课程目录里选择起始小节，也可以继续上次播放。', 'muted', True)
         status_box.addWidget(self.description)
         status_box.addSpacing(10)
         progress_row = QHBoxLayout()
         self.lesson = label('等待连接课程', 'fieldLabel')
+        self.lesson.setWordWrap(True)
+        self.lesson.setMinimumWidth(1)
         self.percentage = label('—', 'percent')
-        progress_row.addWidget(self.lesson)
-        progress_row.addStretch()
+        progress_row.addWidget(self.lesson, 1)
         progress_row.addWidget(self.percentage)
         status_box.addLayout(progress_row)
         self.progress = QProgressBar()
@@ -318,9 +333,39 @@ class MainWindow(QMainWindow):
         QProgressBar { background: #EDF1E8; border: none; border-radius: 3px; }
         QProgressBar::chunk { background: #82A06A; border-radius: 3px; }
         QPlainTextEdit { background: #FFFFFF; border: none; color: #6D7E70; font-family: "Menlo", "Consolas", "Microsoft YaHei UI", "PingFang SC"; font-size: 11px; selection-background-color: #DAE8D0; }
+        QTreeWidget { background: #FFFFFF; border: 1px solid #DCE3D8; border-radius: 7px; padding: 8px; outline: none; }
+        QTreeWidget::item { padding: 5px; }
+        QTreeWidget::item:selected { background: #E4EEDD; color: #234B39; border-radius: 4px; }
         '''.replace('__ASSETS__', (Path(__file__).resolve().parent / 'assets').as_posix()))
 
-    def start_run(self):
+    def read_bookmark(self, course=None):
+        try:
+            record = json.loads(str(self.preferences.value(bookmark_slot(course or self.course.text()), '{}')))
+            return record if isinstance(record, dict) and all(isinstance(record.get(k), str) for k in ('key','title','chapter','course_key')) else None
+        except (ValueError, TypeError):
+            return None
+
+    def update_resume(self):
+        record = self.read_bookmark()
+        self.resume_button.setEnabled(self.worker is None and record is not None)
+        text = '上次：' + record['chapter'] + ' / ' + record['title'] if record else '尚无本课程的播放记录'
+        self.resume_label.setText(self.resume_label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, 252))
+        self.resume_label.setToolTip(text + '（应用播放记录，不代表平台完成记录）')
+
+    def dismiss_catalog(self):
+        if self.catalog_dialog is not None:
+            dialog, self.catalog_dialog = self.catalog_dialog, None
+            dialog.blockSignals(True)
+            dialog.close()
+            dialog.deleteLater()
+
+    def submit_catalog(self, command):
+        if self.worker is not None and self.state == 'catalog':
+            self.worker.control.catalog_commands.put(command)
+            self.description.setText('正在核对并切换起始小节…')
+            self.continue_button.hide()
+
+    def start_run(self, resume=False):
         if self.worker is not None:
             return
         name = self.course.text().strip()
@@ -338,7 +383,8 @@ class MainWindow(QMainWindow):
         self.preferences.setValue('auto', self.auto.isChecked())
         self.preferences.sync()
         values = {key: getattr(config, key) for key in dir(config) if key.isupper()}
-        values.update(COURSE_NAME=name, SPEED=self.speed.currentData(), QUIZ_AUTO_ANSWER=self.auto.isChecked(), HEADLESS=False)
+        values.update(COURSE_NAME=name, SPEED=self.speed.currentData(), QUIZ_AUTO_ANSWER=self.auto.isChecked(), HEADLESS=False,
+                      SELECT_START=True, RESUME_LAST=bool(resume), RESUME_RECORD=self.read_bookmark(name))
         self.worker = self.worker_factory(SimpleNamespace(**values))
         self.worker.update.connect(self.on_update)
         self.worker.line.connect(self.logs.appendPlainText)
@@ -348,6 +394,7 @@ class MainWindow(QMainWindow):
         self.percentage.setText('—')
         self.lesson.setText(name)
         self.clock.setText('等待播放器连接')
+        self.current_lesson = None
         self.logs.appendPlainText('—— 开始新一轮：' + name + ' ——')
         self.worker.start()
 
@@ -356,8 +403,17 @@ class MainWindow(QMainWindow):
             field.setEnabled(not busy)
         self.pause_button.setEnabled(busy)
         self.stop_button.setEnabled(busy)
+        self.update_resume()
 
     def on_update(self, kind, data):
+        if kind == 'lesson':
+            self.current_lesson = data
+            self.preferences.setValue(bookmark_slot(data['course_name']), json.dumps(data, ensure_ascii=False))
+            self.preferences.sync()
+            self.update_resume()
+            self.lesson.setText(data['chapter'] + ' / ' + data['title'])
+            self.lesson.setWordWrap(True)
+            return
         if self.state == 'stopping':
             return
         if kind == 'progress':
@@ -366,11 +422,17 @@ class MainWindow(QMainWindow):
                 pct = min(100, max(0, current / duration * 100))
                 self.progress.setValue(round(pct * 10))
                 self.percentage.setText(f'{pct:.0f}%')
-                self.lesson.setText(f'第 {data["episode"]} 节视频')
+                self.lesson.setText((self.current_lesson['chapter'] + ' / ' + self.current_lesson['title']) if self.current_lesson else f'第 {data["episode"]} 节视频')
                 self.clock.setText(f'{int(current)//60:02d}:{int(current)%60:02d}  /  {int(duration)//60:02d}:{int(duration)%60:02d}')
                 self.hint.setText('此处显示视频播放进度；完成情况请以平台记录为准。')
             return
+        if kind == 'notice':
+            self.hint.setText(data['message'])
+            self.logs.appendPlainText(data['message'])
+            return
         self.state = kind
+        if kind != 'catalog':
+            self.dismiss_catalog()
         self.continue_button.hide()
         self.pause_button.setText('暂停')
         self.pause_button.setEnabled(kind in ('running', 'paused'))
@@ -378,6 +440,17 @@ class MainWindow(QMainWindow):
             self.badge.setText('●  正在连接')
             self.status_title.setText('正在打开 Edge')
             self.description.setText('浏览器打开后，请完成智慧树登录。首次连接可能需要等待片刻。')
+        elif kind == 'catalog':
+            self.badge.setText('●  选择播放起点')
+            self.status_title.setText('课程目录已读取' if data['items'] else '请检查浏览器中的目录')
+            self.description.setText('选择起始小节、预览播放顺序，再确认播放。等待选择时视频保持暂停。')
+            self.dismiss_catalog()
+            self.catalog_dialog = CatalogDialog(data, self)
+            self.catalog_dialog.submitted.connect(self.submit_catalog)
+            self.catalog_dialog.rejected.connect(self.stop_run)
+            self.catalog_dialog.show()
+            self.continue_button.setText('打开课程目录')
+            self.continue_button.show()
         elif kind == 'request':
             self.badge.setText('●  等待你操作')
             login = data.get('kind') == 'login'
@@ -402,6 +475,11 @@ class MainWindow(QMainWindow):
             self.description.setText('保持浏览器打开。需要登录确认或手动答题时，应用会在这里提醒你。')
 
     def confirm_request(self):
+        if self.state == 'catalog' and self.catalog_dialog is not None:
+            self.catalog_dialog.show()
+            self.catalog_dialog.raise_()
+            self.catalog_dialog.activateWindow()
+            return
         if self.worker is not None and self.state == 'request':
             self.continue_button.setEnabled(False)
             self.worker.control.continued.set()
@@ -423,6 +501,7 @@ class MainWindow(QMainWindow):
     def stop_run(self):
         if self.worker is None:
             return
+        self.dismiss_catalog()
         self.state = 'stopping'
         self.badge.setText('●  正在停止')
         self.status_title.setText('正在停止并关闭浏览器')
@@ -433,6 +512,7 @@ class MainWindow(QMainWindow):
         self.worker.control.stop()
 
     def on_finished(self):
+        self.dismiss_catalog()
         worker = self.worker
         self.worker = None
         self.set_busy(False)
@@ -466,10 +546,10 @@ class MainWindow(QMainWindow):
         box.setWindowTitle('知课 · 使用说明')
         box.setTextFormat(Qt.TextFormat.RichText)
         box.setText(
-            '<b>开始使用</b><p>① 填写课程名称，选择倍速。<br>'
-            '② 点击“开始学习”，在 Edge 中手动登录。<br>'
-            '③ 回到知课，点击“已登录，继续”。<br>'
-            '④ 需要人工答题时，完成并提交后再点击继续。</p>'
+            '<b>开始使用</b><p>① 填写课程名称，选择倍速，或点击“继续上次播放”。<br>'
+            '② 点击连接课程，在 Edge 中手动登录。<br>'
+            '③ 回到知课确认登录，再在课程目录中选择起始小节与播放方式。<br>'
+            '④ 小节记录按课程保存在本机；仅记录上次打开的小节，不代表平台确认完成。<br>⑤ 需要人工答题时，完成并提交后再点击继续。</p>'
             '<b>暂停与停止</b><p>暂停会等待当前页面操作结束；停止会关闭本轮启动的浏览器。'
             '你的其他 Edge 窗口不受影响。</p>'
             '<b>体验版说明</b><p>适用于 Windows 10/11（64 位）及 macOS 14 以上。Mac 请下载与芯片匹配的版本；需要安装 Edge。'

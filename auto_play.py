@@ -61,6 +61,9 @@ def main(settings=None):
             log.error("❌ 无法进入课程，请检查课程名称是否正确")
             raise RuntimeError('没有找到课程，请检查课程名称和登录状态。')
 
+        from playback_session import choose_start
+        lesson_session = choose_start(page, settings)
+
         # 4. 等待视频加载
         log.info("▶️ 等待视频加载...")
         page.wait_for_selector("video", timeout=30000)
@@ -99,6 +102,7 @@ def main(settings=None):
             auto_answer=settings.QUIZ_AUTO_ANSWER,
             default_answer=settings.QUIZ_DEFAULT_ANSWER,
             switch_at_progress=settings.SWITCH_AT_PROGRESS,
+            lesson_session=lesson_session,
         )
 
     except KeyboardInterrupt:

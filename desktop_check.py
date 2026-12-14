@@ -1,4 +1,4 @@
-"""Packaged-app self-check using a local video fixture, without platform login."""
+"""Packaged-app checks with a real Edge course fixture, never a platform login."""
 import json
 from pathlib import Path
 import sys
@@ -6,17 +6,20 @@ import time
 from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtWidgets import QApplication
 import runtime
-from platform_support import edge_executable, edge_launch_options
+from platform_support import edge_launch_options
 
 
 def run_check(output):
     from desktop import MainWindow, PlayerWorker
+    from playback_session import choose_start
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     app = QApplication.instance() or QApplication([])
     app.setQuitOnLastWindowClosed(False)
-    evidence = {'packaged': bool(getattr(sys, 'frozen', False)), 'source': 'local fixture; no real course', 'platform': sys.platform,
-                'browser_closed': False, 'video_paused': False, 'video_resumed': False}
+    evidence = {'packaged': bool(getattr(sys, 'frozen', False)),
+                'source': 'local course fixture; no real course', 'platform': sys.platform,
+                'closed_browsers': 0, 'selected_lessons': [],
+                'video_paused': False, 'video_resumed': False}
 
     def browser_fixture(settings):
         from playwright.sync_api import sync_playwright
@@ -26,11 +29,8 @@ def run_check(output):
             browser = pw.chromium.launch(**edge_launch_options(), headless=True)
             try:
                 page = browser.new_page()
-                page.set_content('''<canvas width="320" height="180"></canvas><video muted autoplay></video>
-                <script>const canvas=document.querySelector('canvas');let frame=0;
-                setInterval(()=>{const c=canvas.getContext('2d');c.fillStyle=++frame%2?'green':'white';
-                c.fillRect(0,0,320,180)},50);document.querySelector('video').srcObject=canvas.captureStream(10);</script>''')
-                page.wait_for_function("!document.querySelector('video').paused")
+                page.set_content((Path(__file__).resolve().parent / 'assets/course_fixture.html').read_text(encoding='utf-8'))
+                page.wait_for_function("document.querySelector('video').readyState>=2")
                 control = runtime.current()
                 control.page = page
                 notify = control.notify
@@ -38,23 +38,35 @@ def run_check(output):
                     if kind == 'paused':
                         evidence['video_paused'] = page.evaluate("document.querySelector('video').paused")
                     elif kind == 'running' and evidence['video_paused']:
-                        evidence['video_resumed'] = page.evaluate("!document.querySelector('video').paused")
+                        evidence['video_resumed'] |= page.evaluate("!document.querySelector('video').paused")
                     notify(kind, data)
                 control.notify = observe
                 runtime.request_user('本地连接检查，无需登录真实课程。', 'login')
+                session = choose_start(page, settings)
+                evidence['selected_lessons'].append(session.current['key'])
+                evidence['selected_mode'] = session.mode
+                evidence['actual_video_matches'] = page.evaluate('window.videoLesson') == 'v2'
+                if settings.RESUME_LAST:
+                    evidence['resume_requested'] = settings.RESUME_RECORD['key'] == session.current['key']
+                page.evaluate("document.querySelector('video').play()")
                 while True:
                     runtime.checkpoint()
+                    runtime.notify('progress', current=25,duration=100,episode=1,paused=False)
                     page.wait_for_timeout(50)
             finally:
                 closed_at = time.monotonic()
                 browser.close()
                 evidence['browser_close_seconds'] = round(time.monotonic() - closed_at, 2)
-                evidence['browser_closed'] = not browser.is_connected()
+                evidence['closed_browsers'] += int(not browser.is_connected())
 
     settings = QSettings(str(output / 'self-check.ini'), QSettings.Format.IniFormat)
-    window = MainWindow(settings, lambda settings: PlayerWorker(settings, browser_fixture))
+    settings.clear()
+    factory = lambda settings: PlayerWorker(settings, browser_fixture)
+    window = MainWindow(settings, factory)
+    window.course.setText('本地课程检查')
     window.show()
     stage = ['idle']
+    request_id = ['']
     failure = ['']
     started = time.monotonic()
     timer = QTimer()
@@ -67,29 +79,46 @@ def run_check(output):
         app.exit(0 if ok else 1)
 
     def advance():
+        nonlocal window
         if stage[0] == 'timeout_stopping':
             if window.worker is None:
                 finish(False, failure[0])
             return
-        if time.monotonic() - started > 50:
+        if time.monotonic() - started > 110:
             if window.worker is not None:
-                failure[0] = 'Timed out: ' + window.logs.toPlainText()
+                failure[0] = 'Timed out at ' + stage[0] + ': ' + window.logs.toPlainText()
                 window.stop_run()
                 stage[0] = 'timeout_stopping'
             else:
-                finish(False, 'Timed out: ' + window.logs.toPlainText())
+                finish(False, 'Timed out at ' + stage[0] + ': ' + window.logs.toPlainText())
             return
         if stage[0] == 'idle':
             evidence['ui_characters_renderable'] = all(window.course.fontMetrics().inFontUcs4(ord(c)) for c in '知课学习Windows0123')
-            window.grab().save(str(output / 'packaged-preview.png'))
             window.start_button.click()
             stage[0] = 'login'
-        elif stage[0] == 'login' and window.state == 'request':
+        elif stage[0] in ('login','resume_login') and window.state == 'request':
             evidence['login_button'] = window.continue_button.isVisible()
             evidence['duplicate_start_blocked'] = not window.start_button.isEnabled()
             window.continue_button.click()
+            stage[0] = 'picker' if stage[0] == 'login' else 'resume_picker'
+        elif stage[0] == 'picker' and window.catalog_dialog:
+            dialog=window.catalog_dialog
+            evidence['catalog_count'] = len(dialog.data['items'])
+            request_id[0]=dialog.data['request_id']
+            dialog.refresh_button.click()
+            stage[0]='refreshed_picker'
+        elif stage[0] == 'refreshed_picker' and window.catalog_dialog and window.catalog_dialog.data['request_id'] != request_id[0]:
+            dialog=window.catalog_dialog
+            evidence['refresh_reloaded'] = True
+            dialog.tree.setCurrentItem(dialog.tree.topLevelItem(0).child(1))
+            dialog.mode.setCurrentIndex(1)
+            evidence['single_preview'] = '仅播放' in dialog.preview.text()
+            dialog.grab().save(str(output / 'catalog-preview.png'))
+            dialog.play_button.click()
             stage[0] = 'running'
-        elif stage[0] == 'running' and window.state == 'running':
+        elif stage[0] == 'running' and window.state == 'running' and window.progress.value() == 250:
+            evidence['saved_lesson'] = bool(window.read_bookmark() and window.read_bookmark()['key'] == 'id:v2')
+            window.grab().save(str(output / 'packaged-preview.png'))
             window.pause_button.click()
             stage[0] = 'paused'
         elif stage[0] == 'paused' and window.state == 'paused':
@@ -100,12 +129,32 @@ def run_check(output):
             stage[0] = 'stopping'
         elif stage[0] == 'stopping' and window.worker is None:
             evidence['controls_restored'] = window.start_button.isEnabled()
-            checks = ['ui_characters_renderable', 'browser_closed', 'video_paused', 'video_resumed', 'login_button',
-                      'duplicate_start_blocked', 'controls_restored']
-            ok = all(evidence.get(key) for key in checks) and evidence.get('bank_questions') == 90
+            window.course.setText('另一门课')
+            evidence['per_course'] = not window.resume_button.isEnabled()
+            window.close()
+            window = MainWindow(QSettings(str(output / 'self-check.ini'), QSettings.Format.IniFormat), factory)
+            window.show()
+            evidence['restored_on_restart'] = window.read_bookmark()['key'] == 'id:v2'
+            window.resume_button.click()
+            stage[0]='resume_login'
+        elif stage[0] == 'resume_picker' and window.catalog_dialog:
+            dialog=window.catalog_dialog
+            evidence['resume_validated'] = bool(dialog.data['previous'] and dialog.selected()['key'] == 'id:v2')
+            dialog.grab().save(str(output / 'resume-preview.png'))
+            dialog.play_button.click()
+            stage[0]='resume_running'
+        elif stage[0] == 'resume_running' and window.state == 'running':
+            window.stop_button.click()
+            stage[0]='resume_stopping'
+        elif stage[0] == 'resume_stopping' and window.worker is None:
+            checks = ['ui_characters_renderable', 'video_paused', 'video_resumed', 'login_button',
+                      'duplicate_start_blocked', 'controls_restored', 'actual_video_matches',
+                      'refresh_reloaded', 'single_preview', 'saved_lesson', 'per_course',
+                      'restored_on_restart', 'resume_validated', 'resume_requested']
+            ok = all(evidence.get(key) for key in checks) and evidence.get('bank_questions') == 90 and evidence['closed_browsers'] == 2 and evidence['selected_lessons'] == ['id:v2','id:v2']
             finish(ok, '' if ok else window.logs.toPlainText())
         elif stage[0] != 'idle' and window.worker is None:
-            finish(False, window.logs.toPlainText())
+            finish(False, 'Worker exited at ' + stage[0] + ': ' + window.logs.toPlainText())
 
     timer.timeout.connect(advance)
     timer.start(100)

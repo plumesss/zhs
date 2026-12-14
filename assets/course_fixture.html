@@ -1,0 +1,26 @@
+<!doctype html><meta charset="utf-8">
+<nav><li class="active">无关菜单</li></nav>
+<div class="catalog">
+ <div class="chapter"><div class="chapter-title">第一章 · 学习准备</div><ul>
+  <li class="chapter-item current" data-video-id="v1"><span class="video-name">1.1 课程介绍</span></li>
+  <li class="chapter-item" data-video-id="v2"><span class="video-name">1.2 学习方法</span></li>
+  <li class="test-box">章节测试</li>
+ </ul></div>
+ <div class="chapter collapsed"><div class="chapter-title" onclick="this.parentElement.classList.remove('collapsed')">第二章 · 实践</div><ul>
+  <li class="chapter-item" data-video-id="v3"><span class="video-name">2.1 实践练习</span></li>
+ </ul></div>
+</div>
+<style>.collapsed ul {display:none} li {padding:10px}</style>
+<canvas width="320" height="180"></canvas><video muted autoplay></video>
+<script>
+const canvas=document.querySelector('canvas');let frame=0;
+setInterval(()=>{const c=canvas.getContext('2d');c.fillStyle=++frame%2?'green':'white';c.fillRect(0,0,320,180)},50);
+const video=document.querySelector('video');video.srcObject=canvas.captureStream(10);
+window.videoLesson='v1'; window.clicks=[];
+for(const el of document.querySelectorAll('[data-video-id]')) el.onclick=()=>{
+ window.clicks.push(el.dataset.videoId);
+ document.querySelectorAll('.chapter-item').forEach(x=>x.classList.remove('current'));
+ el.classList.add('current');
+ setTimeout(()=>{window.videoLesson=el.dataset.videoId; video.srcObject=canvas.captureStream(10); video.play().catch(()=>{});},300);
+};
+</script>

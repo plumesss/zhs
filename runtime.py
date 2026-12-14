@@ -1,6 +1,8 @@
 """Thread-local bridge between the CLI player and a desktop controller."""
 from contextvars import ContextVar
 import threading
+import queue
+import uuid
 
 _current = ContextVar('zhs_controller', default=None)
 
@@ -16,6 +18,7 @@ class Controller:
         self.paused = threading.Event()
         self.continued = threading.Event()
         self.page = None
+        self.catalog_commands = queue.Queue()
 
     def stop(self):
         self.stopped.set()
@@ -51,6 +54,22 @@ class Controller:
             except Exception:
                 pass
         self.notify('running', {})
+
+    def choose_catalog(self, items, previous=None, error=''):
+        request_id = uuid.uuid4().hex
+        self.notify('catalog', {'items': items, 'previous': previous,
+                               'error': error, 'request_id': request_id})
+        while True:
+            self.checkpoint()
+            if self.page is not None:
+                self.page.evaluate("document.querySelector('video')?.pause()")
+                self.page.wait_for_timeout(50)
+            try:
+                command = self.catalog_commands.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if command.get('request_id') == request_id:
+                return command
 
     def request(self, message, kind='manual'):
         self.checkpoint()

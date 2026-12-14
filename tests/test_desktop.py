@@ -172,5 +172,56 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.settings.value('course'), '本地浏览器验证')
 
 
+
+    def test_bookmarks_survive_restart_and_are_per_course(self):
+        self.window.course.setText('课程甲')
+        self.assertFalse(self.window.resume_button.isEnabled())
+        self.window.on_update('lesson', dict(course_name='课程甲',course_key='course-a',key='video-2',title='学习方法',chapter='第一章'))
+        self.assertTrue(self.window.resume_button.isEnabled())
+        self.window.course.setText('课程乙')
+        self.assertFalse(self.window.resume_button.isEnabled())
+        self.window.course.setText('课程甲')
+        self.window.close()
+        self.window=MainWindow(QSettings(str(Path(self.temp.name) / 'test.ini'), QSettings.Format.IniFormat))
+        self.window.course.setText('课程甲')
+        self.assertEqual(self.window.read_bookmark()['key'],'video-2')
+        self.assertTrue(self.window.resume_button.isEnabled())
+        self.assertIn('学习方法', self.window.resume_label.toolTip())
+
+    def test_picker_search_single_preview_refresh_and_duplicates(self):
+        from desktop_catalog import CatalogDialog
+        items=[dict(key='1',chapter='第一章',title='介绍',active=True), dict(key='2',chapter='第二章',title='实践',active=False)]
+        dialog=CatalogDialog(dict(items=items,previous=None,error='',request_id='request-1'),self.window)
+        commands=[];dialog.submitted.connect(commands.append)
+        dialog.show();self.app.processEvents()
+        self.assertIn('介绍 → 实践',dialog.preview.text())
+        dialog.search.setText('实践')
+        self.assertFalse(dialog.play_button.isEnabled())
+        dialog.tree.setCurrentItem(dialog.tree.topLevelItem(1).child(0))
+        dialog.mode.setCurrentIndex(1)
+        self.assertIn('仅播放', dialog.preview.text())
+        self.click(dialog.play_button)
+        self.assertEqual(commands,[dict(action='select',key='2',mode='single',request_id='request-1')])
+        dialog.close()
+        dialog=CatalogDialog(dict(items=[items[0],items[0]],previous=None,error='',request_id='request-2'),self.window)
+        self.assertFalse(dialog.play_button.isEnabled())
+        dialog.submitted.connect(commands.append)
+        self.click(dialog.refresh_button)
+        self.assertEqual(commands[-1],dict(action='refresh',request_id='request-2'))
+        dialog.close()
+
+    def test_cancelling_picker_stops_worker_and_closes_dialog(self):
+        def waiting(settings):
+            runtime.current().choose_catalog([dict(key='1',chapter='第一章',title='介绍',active=True)])
+        self.window.worker_factory=lambda settings:PlayerWorker(settings,waiting)
+        self.click(self.window.start_button)
+        self.wait_for(lambda:self.window.catalog_dialog is not None)
+        self.assertFalse(self.window.pause_button.isEnabled())
+        self.window.catalog_dialog.reject()
+        self.wait_for(lambda:self.window.worker is None)
+        self.assertIsNone(self.window.catalog_dialog)
+        self.assertIn('已停止',self.window.badge.text())
+
+
 if __name__ == '__main__':
     unittest.main()

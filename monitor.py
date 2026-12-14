@@ -33,6 +33,7 @@ def monitor_and_advance(
     auto_answer: bool = True,
     default_answer: str = "A",
     switch_at_progress: float = 80.0,
+    lesson_session=None,
 ):
     """
     主监控循环:
@@ -53,6 +54,11 @@ def monitor_and_advance(
     while True:
         time.sleep(poll_interval)
         runtime.checkpoint()
+
+        # Observe before sampling the video: an old ended sample must never
+        # be paired with a newly active lesson and cause a second advance.
+        if lesson_session is not None and not lesson_session.observe():
+            return
 
         # ── 弹窗检测（最高优先级，视频暂停等弹窗关闭）──
         popup_handled = handle_all_popups(
@@ -75,6 +81,11 @@ def monitor_and_advance(
             log.warning("[监控] 读取视频状态失败，稍后重试: %s", e)
             continue
         if info is None:
+            if lesson_session is not None and lesson_session.mode == 'single':
+                from course_catalog import pause_video
+                pause_video(page)
+                runtime.notify('notice', message='当前视频页面已离开，单节播放停止。')
+                return
             # 没有视频 → 可能已进入测试页面
             if is_exam_page(page):
                 log.info("[监控] 检测到测试页面，开始处理...")
@@ -83,6 +94,12 @@ def monitor_and_advance(
                     default_answer=default_answer,
                     auto_answer=auto_answer,
                 )
+                if lesson_session is not None:
+                    if not lesson_session.advance(after_test=True):
+                        return
+                    set_speed(page, speed)
+                    resume_playback(page, max_wait=1.5)
+                    continue
                 # 测试完成后恢复视频
                 page.wait_for_timeout(2000)
                 for retry in range(3):
@@ -151,6 +168,12 @@ def monitor_and_advance(
         need_switch = False
         skip_test = False
 
+        if is_finished and lesson_session is not None and lesson_session.mode == 'single':
+            from course_catalog import pause_video
+            pause_video(page)
+            runtime.notify('notice', message='所选小节播放结束，已停止。')
+            return
+
         if is_finished:
             log.info("[视频] 第 %d 集播放完毕", episode)
             # 只有当前这一节的下一项是测试时才做测试，避免每节结束都误做。
@@ -168,7 +191,7 @@ def monitor_and_advance(
                 page.wait_for_timeout(2000)
                 skip_test = True
             need_switch = True
-        elif dur > 0 and progress_pct >= switch_at_progress:
+        elif dur > 0 and progress_pct >= switch_at_progress and not (lesson_session is not None and lesson_session.mode == 'single'):
             next_is_test = next_item_is_test(page)
             log.info(
                 "[监控] 第 %d 集进度 %.1f%%，下一项是否测试: %s",
@@ -203,6 +226,16 @@ def monitor_and_advance(
             continue
 
         # ── 切换到下一节/下一章第一个视频（测试后跳过测试节点）──
+        if lesson_session is not None:
+            if not lesson_session.advance():
+                log.info('[视频] 已到目录末尾，本轮结束')
+                return
+            set_speed(page, speed)
+            resume_playback(page, max_wait=1.5)
+            episode += 1
+            last_log_second = -1
+            continue
+
         ok = False
         for attempt in range(3):
             if switch_next_chapter(page, skip_test=skip_test):
