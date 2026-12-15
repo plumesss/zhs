@@ -4,8 +4,8 @@ from playwright.sync_api import sync_playwright
 
 import config
 import runtime
-from browser import launch_browser, wait_login
-from player  import enter_course, set_speed, click_play
+from browser import close_browser, launch_browser, wait_login
+from player  import confirm_course, enter_course, set_speed, click_play, wait_video_ready
 from quiz    import handle_all_popups
 from monitor import monitor_and_advance
 
@@ -61,13 +61,15 @@ def main(settings=None):
             log.error("❌ 无法进入课程，请检查课程名称是否正确")
             raise RuntimeError('没有找到课程，请检查课程名称和登录状态。')
 
+        confirm_course(page, settings.COURSE_NAME)
+
         from playback_session import choose_start
         lesson_session = choose_start(page, settings)
 
         # 4. 等待视频加载
         log.info("▶️ 等待视频加载...")
         page.wait_for_selector("video", timeout=30000)
-        page.wait_for_timeout(2000)
+        wait_video_ready(page)
 
         # 5. 关闭进入课程后的初始弹窗（课程提示、课程提醒公众号绑定等）
         #    课程提醒弹窗通过点击 X 关闭按钮关闭
@@ -110,7 +112,7 @@ def main(settings=None):
     finally:
         try:
             if browser is not None:
-                browser.close()
+                close_browser(browser)
         finally:
             pw.stop()
 

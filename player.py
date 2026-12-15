@@ -1,17 +1,22 @@
 ﻿"""智慧树自动播放 - 视频播放控制"""
-import time, logging
+import re, time, logging, unicodedata
 import runtime
+from course_catalog import wait_for
 
 log = logging.getLogger("zhihuishu")
 
 
-def _wait_course_page(page):
-    """点击课程后等待页面跳转；视频页可能一直有网络请求，等不到空闲不算失败"""
-    try:
-        page.wait_for_load_state("networkidle", timeout=15000)
-    except Exception:
-        pass
-    page.wait_for_timeout(2000)
+def _wait_course_page(page, home_url):
+    """点击课程后等待离开首页且播放器出现；视频页一直有网络请求，不能等网络空闲"""
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        runtime.checkpoint()
+        try:
+            if page.url != home_url and page.locator("video").count() > 0:
+                return
+        except Exception:
+            pass  # 页面正在跳转
+        page.wait_for_timeout(200)
 
 
 def enter_course(page, name: str):
@@ -23,7 +28,10 @@ def enter_course(page, name: str):
 
     # ── 等待首页加载 ──
     log.info("[课程] 等待首页加载...")
-    page.wait_for_timeout(3000)
+    try:
+        page.wait_for_selector(".courseName, li.blackFont", timeout=10000)
+    except Exception:
+        pass
 
     # ── 第一步：点击「共享课」标签（确保共享课列表可见）──
     log.info("[课程] 切换到「共享课」标签...")
@@ -42,7 +50,10 @@ def enter_course(page, name: str):
                 tab.first.click()
                 log.info("[课程] 已点击「共享课」标签 (selector: %s)", sel)
                 clicked_tab = True
-                page.wait_for_timeout(1500)
+                try:
+                    page.locator(".courseName", has_text=name).first.wait_for(timeout=3000)
+                except Exception:
+                    pass
                 break
         except Exception:
             continue
@@ -67,7 +78,7 @@ def enter_course(page, name: str):
                         card = course_name_els.nth(i).locator("..")
                         card.click()
                         log.info("[课程] 已点击课程卡片，等待页面跳转...")
-                        _wait_course_page(page)
+                        _wait_course_page(page, current_url)
                         return True
                 except Exception as e:
                     log.debug("[课程] 点击课程卡片异常: %s", e)
@@ -87,7 +98,7 @@ def enter_course(page, name: str):
                     if name in txt:
                         log.info("[课程] 找到课程 (dt): %s", txt.strip()[:50])
                         dt_els.nth(i).click()
-                        _wait_course_page(page)
+                        _wait_course_page(page, current_url)
                         return True
                 except Exception:
                     continue
@@ -100,13 +111,42 @@ def enter_course(page, name: str):
         if text_match.count() > 0:
             log.info("[课程] 通过文本匹配点击课程")
             text_match.first.click()
-            _wait_course_page(page)
+            _wait_course_page(page, current_url)
             return True
     except Exception:
         pass
 
     log.error("[课程] 未找到课程「%s」", name)
     return False
+
+
+def opened_course_name(page) -> str:
+    """课程页上显示的课程名；读不到返回空串"""
+    return page.evaluate("""() => {
+        for (const sel of ['.course-name', '.source-name', '.top-back-box > span:nth-child(2)']) {
+            const el = document.querySelector(sel);
+            const name = (el?.getAttribute('title') || el?.textContent || '').replace(/^\\s*课程名称[:：]/, '').trim();
+            if (name) return name;
+        }
+        return '';
+    }""")
+
+
+def confirm_course(page, name: str):
+    """核对打开的是不是所填课程；不符时请用户换课，或确认就用这门课"""
+    plain = lambda text: re.sub(r"[\s《》]", "", unicodedata.normalize("NFKC", text)).casefold()
+    matches = lambda actual: bool(actual) and (plain(name) in plain(actual) or plain(actual) in plain(name))
+    actual = wait_for(page, opened_course_name, timeout=5)
+    if not actual:
+        log.info("[课程] 页面上没有读到课程名，请自行核对打开的课程")
+    elif matches(actual):
+        log.info("[课程] 已核对课程：%s", actual)
+    else:
+        log.warning("[课程] 打开的是「%s」，与填写的「%s」不符", actual, name)
+        runtime.request_user(
+            f"打开的是《{actual}》，与填写的《{name}》不符。请在当前标签页换到正确的课程；"
+            "如果要学的就是打开的这门课，直接点继续。",
+            done=lambda: matches(opened_course_name(page)))
 
 
 def set_speed(page, speed: float):
@@ -132,16 +172,25 @@ def set_speed(page, speed: float):
     except Exception as e:
         log.warning("[倍速] 设置异常: %s", e)
 
-    # ── UI 同步 ──
+    # ── 播放器没有保持住时，再从倍速菜单里选 ──
+    page.wait_for_timeout(200)
+    try:
+        if abs(page.evaluate("document.querySelector('video')?.playbackRate || 0") - speed) < 0.01:
+            return
+    except Exception:
+        pass
+    # 必须整段文字就是该倍速：只按“包含 1”查找会点到“1.1 某某小节”而跳节
+    short = re.escape(f"{speed:g}")
+    full = short if "." in short else short + r"\.0"
+    option = re.compile(rf"^\s*(?:{full}\s*(?:倍速?|[xX×])?|{short}\s*(?:倍速?|[xX×])|[xX×]\s*(?:{full}|{short}))\s*$")
     try:
         for sel in [".vjs-playback-rate", "button:has-text('倍速')", "span:has-text('倍速')", "div:text('倍速')"]:
             btn = page.locator(sel)
             if btn.count() > 0:
                 btn.first.click()
                 page.wait_for_timeout(300)
-                speed_str = f"{speed:g}"
-                for msel in [f"li:has-text('{speed_str}')", f"div:text('{speed_str}')", f"span:has-text('{speed_str}')"]:
-                    target = page.locator(msel)
+                for tag in ("li", "div", "span"):
+                    target = page.locator(tag).filter(has_text=option)
                     if target.count() > 0:
                         target.first.click()
                         break
@@ -172,7 +221,7 @@ def click_play(page):
         # video.js 大播放按钮（视频中央）
         ".vjs-big-play-button",
         # 智慧树自定义
-        "button[class*='play']",
+        "button[class*='play']:not([class*='playback'])",
         "div[class*='play'][class*='btn']",
         "[class*='playBtn']",
         "[class*='video-play']",
@@ -200,7 +249,8 @@ def click_play(page):
         # 所有按钮都未命中 → JS 直调 video.play()
         video = page.locator("video")
         if video.count() > 0:
-            page.evaluate("document.querySelector('video')?.play()")
+            # 不等待 play() 的结果：视频未加载时它永远不会返回，会卡死整个程序
+            page.evaluate("() => { document.querySelector('video')?.play()?.catch(() => {}); }")
             log.info("[视频] 通过 JS 播放视频")
     except Exception as e:
         log.debug("点击播放失败: %s", e)
@@ -342,7 +392,7 @@ def _click_sidebar_after_active(page, skip_test: bool = False) -> bool:
             '.active',
         ];
 
-        const leafSelector = '.test-box, .chapter-item, [class*="leaf"], .section, li';
+        const leafSelector = '.test-box, .chapter-item, .chapter-content-second, [class*="leaf"], .section, li';
         const isLeaf = (el) => !el.querySelector(leafSelector);
         const findActive = (container) => {
             const matches = new Set();

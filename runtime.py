@@ -50,7 +50,7 @@ class Controller:
         self.checkpoint()
         if was_playing:
             try:
-                self.page.evaluate("document.querySelector('video')?.play().catch(() => {})")
+                self.page.evaluate("() => { document.querySelector('video')?.play()?.catch(() => {}); }")
             except Exception:
                 pass
         self.notify('running', {})
@@ -71,7 +71,8 @@ class Controller:
             if command.get('request_id') == request_id:
                 return command
 
-    def request(self, message, kind='manual'):
+    def request(self, message, kind='manual', done=None):
+        """等用户点继续；done() 返回真时自动继续"""
         self.checkpoint()
         self.continued.clear()
         self.notify('request', {'message': message, 'kind': kind})
@@ -79,6 +80,11 @@ class Controller:
             self.checkpoint()
             if self.page is not None:
                 self.page.wait_for_timeout(50)
+            try:
+                if done is not None and done():
+                    break
+            except Exception:
+                pass  # 页面正在跳转
         self.checkpoint()
         self.notify('running', {})
 
@@ -105,8 +111,8 @@ def notify(kind, **data):
         current().notify(kind, data)
 
 
-def request_user(message, kind='manual'):
+def request_user(message, kind='manual', done=None):
     if current() is not None:
-        current().request(message, kind)
+        current().request(message, kind, done)
         return ''
     return input(message + '（完成后按回车继续）')

@@ -42,25 +42,8 @@ def _strip_html(text: str) -> str:
 
 # ═══════════════ API 拦截获取题干 ═══════════════
 
-def _capture_api_questions(page, timeout_ms: int = 15000) -> list[dict] | None:
-    """拦截 doHomework API 响应，提取题目数据。
-
-    智慧树测试页面的 Vue 富文本组件可能因 JS 错误渲染失败，
-    导致 DOM 中 .subject_describe 题干为空。
-    但 doHomework API 响应包含完整的题目数据。
-
-    此函数设置响应监听器后重新加载页面，捕获 API 响应。
-
-    返回题目列表，每题:
-    {
-        "type": "判断题" | "单选题" | "多选题",
-        "question": "题干纯文本（已去 HTML）",
-        "options": [{"id": 123, "content": "选项内容"}],
-    }
-    失败返回 None。
-    """
-    captured = {"questions": None, "seen": False}
-
+def _question_listener(captured: dict):
+    """返回响应监听函数，把 doHomework 接口里的题目写入 captured"""
     def on_response(response):
         try:
             if 'doHomework' in response.url and response.status == 200:
@@ -88,6 +71,36 @@ def _capture_api_questions(page, timeout_ms: int = 15000) -> list[dict] | None:
                 captured["seen"] = True
         except Exception:
             pass
+    return on_response
+
+
+def _wait_first_load(page, captured: dict, timeout: float = 8.0):
+    """等考试页首次加载带回题目"""
+    deadline = time.time() + timeout
+    while not captured["seen"] and time.time() < deadline:
+        runtime.checkpoint()
+        page.wait_for_timeout(200)
+
+
+def _capture_api_questions(page, timeout_ms: int = 15000) -> list[dict] | None:
+    """拦截 doHomework API 响应，提取题目数据。
+
+    智慧树测试页面的 Vue 富文本组件可能因 JS 错误渲染失败，
+    导致 DOM 中 .subject_describe 题干为空。
+    但 doHomework API 响应包含完整的题目数据。
+
+    此函数设置响应监听器后重新加载页面，捕获 API 响应。
+
+    返回题目列表，每题:
+    {
+        "type": "判断题" | "单选题" | "多选题",
+        "question": "题干纯文本（已去 HTML）",
+        "options": [{"id": 123, "content": "选项内容"}],
+    }
+    失败返回 None。
+    """
+    captured = {"questions": None, "seen": False}
+    on_response = _question_listener(captured)
 
     page.on("response", on_response)
 
@@ -144,7 +157,7 @@ def next_item_is_test(page) -> bool:
             '.active',
         ];
 
-        const leafSelector = '.test-box, .chapter-item, [class*="leaf"], .section, li';
+        const leafSelector = '.test-box, .chapter-item, .chapter-content-second, [class*="leaf"], .section, li';
         const isLeaf = (el) => !el.querySelector(leafSelector);
         const findActive = (container) => {
             const matches = new Set();
@@ -311,44 +324,41 @@ def detect_chapter_test(page) -> bool:
     return entry is not None
 
 
-def enter_test(page, context) -> "Page | None":
-    """点击章节测试入口，等待新标签页打开，返回新 page 对象。
+def enter_test(page, context, entry=None) -> "Page | None":
+    """点击章节测试入口，返回测试所在的 Page；失败返回 None。
 
-    智慧树点击测试入口后会新开标签页打开测试页面，
-    所以需要用 context.expect_event('page') 捕获新 page。
-
-    返回新标签页的 Page 对象，失败返回 None。
+    通常会新开标签页；如果在原标签页打开，返回的就是 page 本身。
+    entry: 已确定的入口；不提供时按页面上的当前项标记查找。
     """
-    # 先找到入口
-    entry = find_test_entry(page) or find_mastery_exam_entry(page) or find_test_entry_fallback(page)
+    entry = entry or find_test_entry(page) or find_mastery_exam_entry(page) or find_test_entry_fallback(page)
     if not entry:
         log.warning("[测试] 未找到测试入口")
         return None
 
-    # 点击入口，同时监听新标签页打开
+    before = list(context.pages)
+    url = page.url
     try:
-        with context.expect_event('page') as new_page_info:
-            entry.click()
-        new_page = new_page_info.value
-        log.info("[测试] 已点击测试入口，新标签页已打开: %s", new_page.url)
-        # 等待新页面加载
-        new_page.wait_for_load_state("domcontentloaded", timeout=15000)
-        new_page.wait_for_timeout(2000)
-        return new_page
+        entry.click(timeout=5000)
     except Exception as e:
-        log.warning("[测试] 点击测试入口后未捕获到新标签页: %s", e)
+        log.warning("[测试] 点击测试入口失败: %s", e)
+        return None
 
-    # 兜底：检查 context 中是否多出了新 page
-    try:
-        all_pages = context.pages
-        for p in all_pages:
-            if p != page and is_exam_page(p):
-                log.info("[测试] 在 context 中找到测试页面: %s", p.url)
-                p.wait_for_load_state("domcontentloaded", timeout=10000)
-                return p
-    except Exception as e:
-        log.debug("[测试] 兜底查找新 page 失败: %s", e)
-
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        runtime.checkpoint()
+        page.wait_for_timeout(100)
+        for opened in context.pages:
+            if opened not in before:
+                log.info("[测试] 测试已在新标签页打开")
+                try:
+                    opened.wait_for_load_state("domcontentloaded", timeout=15000)
+                except Exception as e:
+                    log.debug("[测试] 测试页加载较慢: %s", e)
+                return opened
+        if page.url != url and is_exam_page(page):
+            log.info("[测试] 测试已在当前标签页打开")
+            return page
+    log.warning("[测试] 点击测试入口后页面没有打开")
     return None
 
 
@@ -795,7 +805,20 @@ def answer_exam_questions(
 
 # ═══════════════ 完整测试流程 ═══════════════
 
-def handle_chapter_test(page, context, default_answer: str = "A", auto_answer: bool = True) -> bool:
+def _leave_exam(exam_page, page):
+    """关闭测试标签页；用户可能已经自己关掉了。测试就在原标签页时不关"""
+    if exam_page is page:
+        return
+    try:
+        if not exam_page.is_closed():
+            exam_page.close()
+        page.bring_to_front()
+    except Exception as e:
+        log.debug("[测试] 关闭测试标签页: %s", e)
+
+
+def handle_chapter_test(page, context, default_answer: str = "A", auto_answer: bool = True,
+                        entry=None, already_open: bool = False) -> bool:
     """处理章节测试的完整流程：
 
     1. 在视频页(page)上点击测试入口
@@ -808,31 +831,44 @@ def handle_chapter_test(page, context, default_answer: str = "A", auto_answer: b
         context:  浏览器 context（用于捕获新标签页）
         default_answer: 未使用（题库未命中时改为等待手动作答）
         auto_answer: 是否自动作答
+        entry: 已确定的测试入口（不提供时自动查找）
+        already_open: page 本身已经是测试页
 
     返回 True 表示成功处理了测试。
     """
-    log.info("[测试] 检测到章节测试入口...")
+    # ── 1. 先监听题目接口，再打开测试 ──
+    captured = {"questions": None, "seen": False}
+    listener = _question_listener(captured)
+    context.on("response", listener)
+    try:
+        exam_page = page if already_open else enter_test(page, context, entry)
+        if exam_page is None:
+            return False
+        try:
+            if not already_open:
+                _wait_first_load(exam_page, captured)
+            if exam_page.url.startswith("chrome-error:"):
+                log.warning("[测试] 测试页打开失败，稍后重试")
+                _leave_exam(exam_page, page)
+                return False
+            api_questions = captured["questions"]
+            # 接口明确返回“没有题目”才算做过；没等到接口时刷新再确认一次，避免网慢时漏掉测试
+            if not captured["seen"]:
+                api_questions = _capture_api_questions(exam_page)
+            return _complete_exam(exam_page, page, api_questions, default_answer, auto_answer)
+        except Exception as e:
+            # 测试页随时可能被用户或网站关闭，不能因此中断整轮播放
+            if page.is_closed() or not exam_page.is_closed():
+                raise
+            log.warning("[测试] 测试页已被关闭: %s", str(e).splitlines()[0])
+            return False
+    finally:
+        context.remove_listener("response", listener)
 
-    exam_page = None
 
-    # ── 1. 点击入口，捕获新标签页 ──
-    exam_page = enter_test(page, context)
-    if exam_page is None:
-        log.warning("[测试] 无法进入测试页面（未捕获到新标签页）")
-        return False
-
-    log.info("[测试] 已在新标签页打开测试: %s", exam_page.url)
-
-    # 等待测试页面加载
-    for _ in range(5):
-        if is_exam_page(exam_page):
-            break
-        exam_page.wait_for_timeout(2000)
-    else:
-        log.info("[测试] 未检测到标准测试页面标记，尝试直接解析题目...")
-
-    # ── 1.5 拦截 doHomework API 获取题干（DOM 题干可能渲染失败）──
-    api_questions = _capture_api_questions(exam_page)
+def _complete_exam(exam_page, page, api_questions, default_answer: str, auto_answer: bool) -> bool:
+    """在已打开的测试页上解析、作答、提交，然后离开测试页"""
+    closed = exam_page.is_closed  # 用户关掉考试页时自动继续
 
     # ── 2. 在测试页面上解析所有题目（合并 API 题干 + DOM 选项）──
     # 等题目渲染出来再解析；接口已返回题目时多等一会儿
@@ -846,19 +882,13 @@ def handle_chapter_test(page, context, default_answer: str = "A", auto_answer: b
     questions = parse_exam_questions(exam_page, api_questions=api_questions)
     if not questions and api_questions:
         log.warning("[测试] 接口返回了 %d 道题但页面未渲染出题目，稍后重试", len(api_questions))
-        try:
-            exam_page.close()
-        except Exception:
-            pass
+        _leave_exam(exam_page, page)
         return False
     if not questions:
         # 已做过的章节测试只能进入一次，通常 API 不会再返回题目。
         # 此时视为测试已完成，关闭测试页，让监控继续切到下一章。
         log.info("[测试] 未捕获到题目，判定该章节测试已完成/无需作答")
-        try:
-            exam_page.close()
-        except Exception:
-            pass
+        _leave_exam(exam_page, page)
         return True
 
     log.info("[测试] 共 %d 道题，开始作答...", len(questions))
@@ -866,11 +896,8 @@ def handle_chapter_test(page, context, default_answer: str = "A", auto_answer: b
     # ── 3. 作答 ──
     if not auto_answer:
         log.info("[测试] 自动答题已关闭，等待手动完成...")
-        runtime.request_user("请手动完成章节测试并提交，完成后继续。")
-        try:
-            exam_page.close()
-        except Exception:
-            pass
+        runtime.request_user("请手动完成章节测试并提交，然后关闭考试页或点击继续。", done=closed)
+        _leave_exam(exam_page, page)
         return True
 
     answered = answer_exam_questions(
@@ -884,20 +911,23 @@ def handle_chapter_test(page, context, default_answer: str = "A", auto_answer: b
     runtime.checkpoint()
     if answered < len(questions):
         log.warning("[测试] 只作答了 %d/%d 题，不自动提交", answered, len(questions))
-        runtime.request_user("题目未全部作答，请在测试页手动答完并提交，完成后继续。")
+        runtime.request_user("题库没有覆盖全部题目，请在测试页手动答完并提交，然后关闭考试页或点击继续。", done=closed)
+        _leave_exam(exam_page, page)
+        return True
     elif _submit_exam(exam_page):
         log.info("[测试] 测试已提交")
     else:
         log.warning("[测试] 未找到提交按钮")
-        runtime.request_user("未找到提交按钮，请在测试页手动提交，完成后继续。")
+        runtime.request_user("未找到提交按钮，请在测试页手动提交，然后关闭考试页或点击继续。", done=closed)
+        _leave_exam(exam_page, page)
+        return True
 
     # ── 5. 等待结果页面，关闭测试标签页 ──
-    exam_page.wait_for_timeout(3000)
-
     try:
-        exam_page.close()
-        log.info("[测试] 已关闭测试标签页，回到视频页面")
-    except Exception as e:
-        log.warning("[测试] 关闭测试标签页失败: %s", e)
-
+        exam_page.wait_for_timeout(3000)
+    except Exception:
+        if not exam_page.is_closed():
+            raise  # 交卷后网站自己关掉测试页属于正常情况
+    _leave_exam(exam_page, page)
+    log.info("[测试] 测试处理完毕，回到视频页面")
     return True

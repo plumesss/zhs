@@ -6,7 +6,6 @@ import time
 from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtWidgets import QApplication
 import runtime
-from platform_support import edge_launch_options
 
 
 def run_check(output):
@@ -22,13 +21,15 @@ def run_check(output):
                 'video_paused': False, 'video_resumed': False}
 
     def browser_fixture(settings):
+        import browser as edge
         from playwright.sync_api import sync_playwright
         from answer_bank import load_bank
         evidence['bank_questions'] = len(load_bank())
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(**edge_launch_options(), headless=True)
+            edge.edge_profile = lambda: output / 'edge-profile'  # 不碰用户真实的登录状态
+            settings.HEADLESS = True
+            browser, _, page = edge.launch_browser(pw, settings)
             try:
-                page = browser.new_page()
                 page.set_content((Path(__file__).resolve().parent / 'assets/course_fixture.html').read_text(encoding='utf-8'))
                 page.wait_for_function("document.querySelector('video').readyState>=2")
                 control = runtime.current()
@@ -55,14 +56,14 @@ def run_check(output):
                     page.wait_for_timeout(50)
             finally:
                 closed_at = time.monotonic()
-                browser.close()
+                edge.close_browser(browser)
                 evidence['browser_close_seconds'] = round(time.monotonic() - closed_at, 2)
                 evidence['closed_browsers'] += int(not browser.is_connected())
 
     settings = QSettings(str(output / 'self-check.ini'), QSettings.Format.IniFormat)
     settings.clear()
     factory = lambda settings: PlayerWorker(settings, browser_fixture)
-    window = MainWindow(settings, factory)
+    window = MainWindow(settings, factory, output / 'zhike.log')
     window.course.setText('本地课程检查')
     window.show()
     stage = ['idle']
@@ -132,7 +133,7 @@ def run_check(output):
             window.course.setText('另一门课')
             evidence['per_course'] = not window.resume_button.isEnabled()
             window.close()
-            window = MainWindow(QSettings(str(output / 'self-check.ini'), QSettings.Format.IniFormat), factory)
+            window = MainWindow(QSettings(str(output / 'self-check.ini'), QSettings.Format.IniFormat), factory, output / 'zhike.log')
             window.show()
             evidence['restored_on_restart'] = window.read_bookmark()['key'] == 'id:v2'
             window.resume_button.click()

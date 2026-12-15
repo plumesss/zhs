@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import sys
 
-VERSION = '0.3.2'
+VERSION = '0.4.0'
 
 
 def _registered_edge():
@@ -47,5 +47,18 @@ def edge_launch_options():
     return {'executable_path': executable} if executable else {'channel': 'msedge'}
 
 
-def platform_label():
-    return {'darwin': 'macOS', 'win32': 'Windows'}.get(sys.platform, sys.platform)
+def data_folder():
+    """知课在本机保存数据的目录"""
+    if sys.platform == 'darwin':
+        root = Path.home() / 'Library/Application Support'
+    elif sys.platform == 'win32':
+        root = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local')
+    else:
+        root = Path.home() / '.local/share'
+    return root / 'Zhike'
+
+
+def edge_profile():
+    """知课专用的 Edge 配置目录（Edge 不允许对日常配置开启本机连接）"""
+    return data_folder() / 'Edge'
+

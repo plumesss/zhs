@@ -1,6 +1,7 @@
 """智慧树自动播放 - 监控循环（视频进度 + 弹窗处理）"""
 import time, logging
 import runtime
+from course_catalog import on_test
 from quiz import handle_all_popups
 from exam import handle_chapter_test, is_exam_page, next_item_is_test
 from player import click_play, get_video_info, set_speed, switch_next_chapter, wait_video_ready
@@ -50,6 +51,34 @@ def monitor_and_advance(
     episode = 1
     last_log_second = -1
     switch_failures = 0  # 视频播完后连续切换失败的轮数
+    test_failures = 0  # 同一个章节测试连续打开失败的次数
+
+    def take_test(already_open=False):
+        """处理当前小节后面的测试；连续 3 次打不开就交给用户，不无限重试"""
+        nonlocal test_failures
+        entry = lesson_session.next_test() if lesson_session is not None and not already_open else None
+        extra = {'already_open': True} if already_open else {'entry': entry} if entry is not None else {}
+        if handle_chapter_test(
+            page, context,
+            default_answer=default_answer,
+            auto_answer=auto_answer,
+            **extra,
+        ):
+            test_failures = 0
+            return True
+        test_failures += 1
+        if test_failures < 3:
+            log.warning("[测试] 章节测试没有正常打开，第 %d 次重试...", test_failures)
+            return False
+        test_failures = 0
+        runtime.request_user("章节测试多次没有正常打开。请在 Edge 中手动完成（或决定跳过），然后继续播放下一节。")
+        return True
+
+    def test_follows():
+        """下一项是否为测试。有目录会话时按小节身份判断，标记被测试占用也不会误判"""
+        if lesson_session is None:
+            return next_item_is_test(page)
+        return lesson_session.next_test() is not None or (not on_test(page) and next_item_is_test(page))
 
     while True:
         time.sleep(poll_interval)
@@ -89,12 +118,10 @@ def monitor_and_advance(
             # 没有视频 → 可能已进入测试页面
             if is_exam_page(page):
                 log.info("[监控] 检测到测试页面，开始处理...")
-                handle_chapter_test(
-                    page, context,
-                    default_answer=default_answer,
-                    auto_answer=auto_answer,
-                )
+                if not take_test(already_open=True):
+                    continue
                 if lesson_session is not None:
+                    lesson_session.return_to_course()
                     if not lesson_session.advance(after_test=True):
                         return
                     set_speed(page, speed)
@@ -165,6 +192,13 @@ def monitor_and_advance(
         is_finished = bool(ended) or (dur > 0 and cur >= dur - 0.5)
         progress_pct = (cur / dur * 100) if dur > 0 else 0
 
+        # ── 播完后核对平台完成标记，没完成则重播本节 ──
+        if lesson_session is not None:
+            lesson_session.near_end = is_finished or (dur > 0 and dur - cur <= 10)
+            if is_finished and not lesson_session.settle():
+                last_log_second = -1
+                continue
+
         need_switch = False
         skip_test = False
 
@@ -177,22 +211,16 @@ def monitor_and_advance(
         if is_finished:
             log.info("[视频] 第 %d 集播放完毕", episode)
             # 只有当前这一节的下一项是测试时才做测试，避免每节结束都误做。
-            if next_item_is_test(page):
+            if test_follows():
                 log.info("[监控] 检测到章末测试，先完成测试...")
-                test_ok = handle_chapter_test(
-                    page, context,
-                    default_answer=default_answer,
-                    auto_answer=auto_answer,
-                )
-                if not test_ok:
-                    log.warning("[视频] 章节测试处理失败，继续监控重试...")
+                if not take_test():
                     continue
                 log.info("[监控] 章节测试已完成，准备进入下一章...")
-                page.wait_for_timeout(2000)
+                page.wait_for_timeout(500)
                 skip_test = True
             need_switch = True
         elif dur > 0 and progress_pct >= switch_at_progress and not (lesson_session is not None and lesson_session.mode == 'single'):
-            next_is_test = next_item_is_test(page)
+            next_is_test = test_follows()
             log.info(
                 "[监控] 第 %d 集进度 %.1f%%，下一项是否测试: %s",
                 episode,
@@ -201,16 +229,10 @@ def monitor_and_advance(
             )
             if next_is_test:
                 log.info("[监控] 下一项是章节测试，先完成测试...")
-                test_ok = handle_chapter_test(
-                    page, context,
-                    default_answer=default_answer,
-                    auto_answer=auto_answer,
-                )
-                if not test_ok:
-                    log.warning("[监控] 章节测试处理失败，继续监控重试...")
+                if not take_test():
                     continue
                 log.info("[监控] 章节测试已完成，准备进入下一章...")
-                page.wait_for_timeout(2000)
+                page.wait_for_timeout(500)
                 skip_test = True
                 need_switch = True
             else:
@@ -227,9 +249,12 @@ def monitor_and_advance(
 
         # ── 切换到下一节/下一章第一个视频（测试后跳过测试节点）──
         if lesson_session is not None:
-            if not lesson_session.advance():
+            if skip_test and is_exam_page(page):
+                lesson_session.return_to_course()
+            if not lesson_session.advance(after_test=skip_test):
                 log.info('[视频] 已到目录末尾，本轮结束')
                 return
+            wait_video_ready(page)
             set_speed(page, speed)
             resume_playback(page, max_wait=1.5)
             episode += 1

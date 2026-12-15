@@ -28,7 +28,8 @@ class DesktopTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.settings = QSettings(str(Path(self.temp.name) / 'test.ini'), QSettings.Format.IniFormat)
-        self.window = MainWindow(self.settings)
+        self.log_file = Path(self.temp.name) / 'logs' / 'zhike.log'
+        self.window = MainWindow(self.settings, log_file=self.log_file)
         self.window.show()
         QTest.qWait(60)
 
@@ -76,6 +77,36 @@ class DesktopTests(unittest.TestCase):
         self.assertIn('需要检查', self.window.badge.text())
         self.assertIn('测试连接失败', self.window.description.text())
         self.assertFalse(self.window.pause_button.isEnabled())
+
+    def test_run_record_is_saved_without_exporting(self):
+        import logging
+        def running(settings):
+            logging.getLogger('zhihuishu').info('[视频] 测试记录')
+            runtime.notify('notice', message='测试提醒')
+            raise RuntimeError('测试中断')
+        self.window.worker_factory = lambda settings: PlayerWorker(settings, running)
+        self.window.course.setText('课程甲')
+        self.click(self.window.start_button)
+        self.wait_for(lambda: self.window.worker is None)
+        saved = self.log_file.read_text(encoding='utf-8')
+        for text in ('开始新一轮：课程甲', '[视频] 测试记录', '测试提醒', '测试中断'):
+            self.assertIn(text, saved)
+        self.assertRegex(saved, r'(?m)^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ')
+
+    def test_unwritable_log_location_does_not_stop_the_app(self):
+        blocked = Path(self.temp.name) / 'file'
+        blocked.write_text('x')
+        window = MainWindow(self.settings, log_file=blocked / 'zhike.log')
+        window.write_log('仍然显示')
+        self.assertIn('仍然显示', window.logs.toPlainText())
+        window.close()
+
+    def test_unfinished_lessons_are_listed_when_the_run_ends(self):
+        self.window.worker_factory = lambda settings: PlayerWorker(
+            settings, lambda settings: runtime.notify('unfinished', title='1.2 学习方法'))
+        self.click(self.window.start_button)
+        self.wait_for(lambda: self.window.worker is None)
+        self.assertIn('1.2 学习方法', self.window.description.text())
 
     def test_stopping_cancels_before_exam_answers_are_clicked(self):
         from unittest.mock import Mock, patch
@@ -182,7 +213,7 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(self.window.resume_button.isEnabled())
         self.window.course.setText('课程甲')
         self.window.close()
-        self.window=MainWindow(QSettings(str(Path(self.temp.name) / 'test.ini'), QSettings.Format.IniFormat))
+        self.window=MainWindow(QSettings(str(Path(self.temp.name) / 'test.ini'), QSettings.Format.IniFormat), log_file=self.log_file)
         self.window.course.setText('课程甲')
         self.assertEqual(self.window.read_bookmark()['key'],'video-2')
         self.assertTrue(self.window.resume_button.isEnabled())

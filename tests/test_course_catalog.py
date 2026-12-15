@@ -11,6 +11,37 @@ from playback_session import LessonSession, choose_start
 from platform_support import edge_executable, edge_launch_options
 FIXTURE = Path(__file__).resolve().parents[1] / 'assets/course_fixture.html'
 
+def row(number, name, kind='chapter-item', extra='', inner=''):
+    return (f'<div class="{kind}"><div class="item-box">{extra}<div class="item-num">{number}</div>'
+            f'<div class="item-name">{name}</div></div>{inner}</div>')
+
+def collapse(index, title, name, rows, opened):
+    state = 'is-active' if opened else ''
+    return (f'<div class="el-collapse-item {state}"><div class="el-collapse-item__header {state}" role="button" '
+            f'aria-expanded="{str(opened).lower()}" aria-controls="content-{index}" onclick="toggle(this)">'
+            f'<span class="el-collapse-item__title"><div class="chapter-first"><div class="left">'
+            f'<div class="chapter-title">{title}</div><div class="chapter-name">{name}</div></div></div></span></div>'
+            f'<div class="el-collapse-item__wrap" id="content-{index}" style="{"" if opened else "display:none"}">'
+            f'<div class="chapter-content">{rows}</div><div class="test-box"><span>测试</span></div></div></div>')
+
+# 结构取自公开的智慧树新版课程页（目录为 el-collapse，小节最多三级，没有稳定编号）；课程内容为虚构。
+NEW_LAYOUT = ('<div class="course-catalog"><div class="catalog-com"><div class="course-name">本地课</div>'
+    + collapse(1, '第一章:', '导论', row('1.1', '课程介绍', 'chapter-item current',
+               '<div class="el-progress" role="progressbar" aria-valuenow="3"></div>')
+               + row('1.2', '小结', extra='<img class="finish-icon">'), True)
+    + collapse(2, '第二章:', '实践', row('2.1', '练习', inner=row('2.1.1', '准备', 'chapter-content-second')
+               + row('2.1.2', '小结', 'chapter-content-second')) + row('', '讨论') + row('', '讨论'), False)
+    + """</div></div><video></video><script>
+window.toggles=0;window.clicked=[];
+function toggle(h){window.toggles++;const open=h.getAttribute('aria-expanded')!=='true';h.setAttribute('aria-expanded',open);
+ h.parentElement.classList.toggle('is-active',open);h.nextElementSibling.style.display=open?'':'none';}
+document.querySelectorAll('.chapter-item,.chapter-content-second').forEach(e=>e.onclick=ev=>{ev.stopPropagation();
+ if(e.querySelector('.chapter-content-second'))return;
+ document.querySelectorAll('.current').forEach(x=>x.classList.remove('current'));e.classList.add('current');
+ window.clicked.push(e.textContent);const c=document.createElement('canvas');c.getContext('2d');
+ const v=document.querySelector('video');v.srcObject=c.captureStream(10);setInterval(()=>c.getContext('2d').fillRect(0,0,9,9),50);});
+</script>""")
+
 class IdentityTests(unittest.TestCase):
     def test_course_ids_and_names_are_isolated(self):
         self.assertNotEqual(course_key('https://x/?courseId=1', '同名课'), course_key('https://x/?courseId=2', '同名课'))
@@ -70,6 +101,41 @@ class CatalogBrowserTests(unittest.TestCase):
         self.assertEqual(selected['key'],'id:v3')
         self.assertEqual(self.page.evaluate('window.videoLesson'),'v3')
         self.assertTrue(self.page.evaluate("document.querySelector('video').paused"))
+
+    def test_new_layout_chapters_numbers_and_third_level(self):
+        self.page.set_content(NEW_LAYOUT)
+        items=read_catalog(self.page)
+        self.assertEqual([(x['chapter'],x['title']) for x in items],[
+            ('第一章: 导论','1.1 课程介绍'),('第一章: 导论','1.2 小结'),
+            ('第二章: 实践','2.1.1 准备'),('第二章: 实践','2.1.2 小结'),
+            ('第二章: 实践','讨论'),('第二章: 实践','讨论（第 2 个）')])
+        self.assertEqual(len({x['key'] for x in items}),6)
+        self.assertEqual(active_lesson(self.page)['title'],'1.1 课程介绍')
+        self.assertEqual([bool(x['exam']) for x in items],[False,True,False,False,False,True])
+        self.assertEqual([x['done'] for x in items],[False,True,False,False,False,False])
+        self.assertEqual(self.page.evaluate('window.toggles'),0)  # 内容已在页面中，不必逐章展开
+
+    def test_new_layout_selects_lesson_inside_collapsed_chapter(self):
+        self.page.set_content(NEW_LAYOUT)
+        selected=select_lesson(self.page,read_catalog(self.page)[3])
+        self.assertEqual(selected['title'],'2.1.2 小结')
+        self.assertEqual(self.page.evaluate('window.clicked'),['2.1.2小结'])
+        from exam import next_item_is_test
+        self.assertFalse(next_item_is_test(self.page))
+
+    def test_notice_covering_a_collapsed_chapter_is_closed_first(self):
+        self.page.set_content(NEW_LAYOUT+'''<div class="el-overlay ss2077-custom-modal" style="position:fixed;inset:0">
+            <header>课程提醒<i class="icon" onclick="this.closest('.el-overlay').remove()">X</i></header></div>''')
+        self.assertEqual(select_lesson(self.page,read_catalog(self.page)[3])['title'],'2.1.2 小结')
+
+    def test_new_layout_third_level_lesson_is_not_followed_by_test_early(self):
+        from exam import next_item_is_test
+        rows=row('1.1','练习',inner=row('1.1.1','甲','chapter-content-second current')+row('1.1.2','乙','chapter-content-second'))
+        self.page.set_content('<div class="catalog-com">'+collapse(1,'第一章:','导论',rows,True)+'</div>')
+        self.assertFalse(next_item_is_test(self.page))
+
+    def test_completion_is_unknown_when_the_page_shows_no_marks(self):
+        self.assertEqual([x['done'] for x in read_catalog(self.page)],[None,None,None])
 
     def test_stored_dom_position_is_not_used_after_reordering(self):
         selected=read_catalog(self.page)[1]

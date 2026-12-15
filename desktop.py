@@ -1,9 +1,11 @@
 """Cross-platform desktop client; browser operations stay on one worker thread."""
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import math
 from pathlib import Path
 import sys
+import time
 from types import SimpleNamespace
 from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPixmap
@@ -17,7 +19,7 @@ import runtime
 from course_catalog import bookmark_slot, normalized
 from desktop_catalog import CatalogDialog
 
-from platform_support import VERSION, edge_executable, platform_label
+from platform_support import VERSION, data_folder, edge_executable
 REPOSITORY = 'https://github.com/plumesss/zhs'
 
 
@@ -110,8 +112,13 @@ def card():
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, preferences=None, worker_factory=PlayerWorker):
+    def __init__(self, preferences=None, worker_factory=PlayerWorker, log_file=None):
         super().__init__()
+        self.log_file = Path(log_file or data_folder() / 'Logs' / 'zhike.log')
+        self.log_writer = RotatingFileHandler(self.log_file, maxBytes=1_000_000, backupCount=3,
+                                              encoding='utf-8', delay=True)
+        self.log_writer.setFormatter(logging.Formatter('%(asctime)s %(message)s', '%Y-%m-%d'))
+        self.unfinished = []
         self.preferences = preferences or QSettings('ZhsLocal', 'Zhike')
         self.worker_factory = worker_factory
         self.worker = None
@@ -121,196 +128,153 @@ class MainWindow(QMainWindow):
         self.current_lesson = None
         self.setWindowTitle('知课 · 本地课程助手')
         self.setWindowIcon(app_icon())
-        self.resize(1100, 820)
-        self.setMinimumSize(980, 760)
+        self.resize(460, 600)
+        self.setMinimumSize(420, 600)
         self.build_ui()
         self.apply_style()
 
     def build_ui(self):
         base = QWidget()
         self.setCentralWidget(base)
-        shell = QHBoxLayout(base)
-        shell.setContentsMargins(0, 0, 0, 0)
-        shell.setSpacing(0)
-        sidebar = QFrame()
-        sidebar.setObjectName('sidebar')
-        sidebar.setFixedWidth(204)
-        side = QVBoxLayout(sidebar)
-        side.setContentsMargins(23, 35, 23, 26)
-        side.setSpacing(9)
-        brand_row = QHBoxLayout()
-        mark = QLabel()
-        mark.setPixmap(app_icon().pixmap(40, 40))
-        brand_row.addWidget(mark)
-        brand_row.addWidget(label('知课', 'brand'))
-        brand_row.addStretch()
-        side.addLayout(brand_row)
-        side.addWidget(label('本地课程助手', 'sideMuted'))
-        side.addSpacing(38)
-        nav = label('  ◉   学习工作台', 'navigation')
-        nav.setMinimumHeight(45)
-        side.addWidget(nav)
-        side.addStretch()
-        side.addWidget(label('你的账号，由你登录', 'sideTitle'))
-        side.addWidget(label('在自己的浏览器中操作。应用不收集账号密码。', 'sideMuted', True))
-        side.addSpacing(22)
-        help_button = QPushButton('使用说明  ↗')
-        help_button.setObjectName('sideButton')
-        help_button.clicked.connect(self.show_help)
-        side.addWidget(help_button)
-        side.addWidget(label(platform_label() + ' 体验版   /   ' + VERSION, 'sideVersion'))
-        shell.addWidget(sidebar)
-        content = QWidget()
-        outer = QVBoxLayout(content)
-        outer.setContentsMargins(32, 30, 32, 23)
-        outer.setSpacing(20)
-        title_row = QHBoxLayout()
-        titles = QVBoxLayout()
-        titles.setSpacing(5)
-        titles.addWidget(label('学习工作台', 'title'))
-        titles.addWidget(label('设置课程，在这里查看进度与处理提醒。', 'muted'))
-        title_row.addLayout(titles)
-        title_row.addStretch()
+        outer = QVBoxLayout(base)
+        outer.setContentsMargins(20, 16, 20, 14)
+        outer.setSpacing(10)
+
+        head = QHBoxLayout()
+        head.addWidget(label('知课', 'brand'))
+        head.addStretch()
         self.badge = label('●  准备就绪', 'badge')
-        title_row.addWidget(self.badge, alignment=Qt.AlignmentFlag.AlignTop)
-        outer.addLayout(title_row)
-        top = QHBoxLayout()
-        top.setSpacing(18)
-        settings_card = card()
-        settings_card.setFixedWidth(300)
-        settings_box = QVBoxLayout(settings_card)
-        settings_box.setContentsMargins(22, 23, 22, 23)
-        settings_box.setSpacing(10)
-        settings_box.addWidget(label('01   课程设置', 'section'))
-        settings_box.addSpacing(10)
-        settings_box.addWidget(label('课程名称', 'fieldLabel'))
+        head.addWidget(self.badge)
+        outer.addLayout(head)
+
         self.course = QLineEdit(str(self.preferences.value('course', config.COURSE_NAME)))
-        self.course.setPlaceholderText('填写智慧树中的课程名称')
-        self.course.setMinimumHeight(42)
-        settings_box.addWidget(self.course)
-        settings_box.addWidget(label('与课程列表中的名称一致即可。', 'smallMuted'))
-        settings_box.addSpacing(8)
-        settings_box.addWidget(label('播放倍速', 'fieldLabel'))
+        self.course.setPlaceholderText('课程名称，与智慧树课程列表一致')
+        self.course.setMinimumHeight(38)
+        outer.addWidget(self.course)
+        options = QHBoxLayout()
         self.speed = QComboBox()
         for value in (1.0, 1.25, 1.5, 2.0):
             self.speed.addItem(f'{value:g} ×', value)
         saved_speed = float(self.preferences.value('speed', config.SPEED))
         self.speed.setCurrentIndex(max(0, self.speed.findData(saved_speed)))
-        self.speed.setMinimumHeight(40)
-        settings_box.addWidget(self.speed)
-        settings_box.addSpacing(8)
+        self.speed.setMinimumHeight(34)
+        self.speed.setFixedWidth(92)
+        options.addWidget(self.speed)
+        options.addSpacing(8)
         self.auto = QCheckBox('自动处理答题')
+        self.auto.setToolTip('章节测试使用本地题库；随堂题默认选 A，答案可能不正确。')
         self.auto.setChecked(self.preferences.value('auto', config.QUIZ_AUTO_ANSWER, type=bool))
-        settings_box.addWidget(self.auto)
-        settings_box.addWidget(label('章节测试使用本地题库；随堂题默认选 A，答案可能不正确。', 'smallMuted', True))
-        settings_box.addStretch()
-        self.start_button = QPushButton('连接课程，选择起点 →')
+        options.addWidget(self.auto)
+        options.addStretch()
+        outer.addLayout(options)
+
+        begin = QHBoxLayout()
+        self.start_button = QPushButton('连接课程，选择起点')
         self.start_button.setObjectName('primary')
-        self.start_button.setMinimumHeight(46)
         self.start_button.clicked.connect(self.start_run)
-        settings_box.addWidget(self.start_button)
-        controls = QHBoxLayout()
-        self.pause_button = QPushButton('暂停')
-        self.stop_button = QPushButton('停止')
-        for button in (self.pause_button, self.stop_button):
-            button.setMinimumHeight(36)
-            button.setEnabled(False)
-            controls.addWidget(button)
-        self.pause_button.clicked.connect(self.toggle_pause)
-        self.stop_button.clicked.connect(self.stop_run)
-        settings_box.addLayout(controls)
         self.resume_button = QPushButton('继续上次播放')
-        self.resume_button.setMinimumHeight(34)
         self.resume_button.clicked.connect(lambda: self.start_run(True))
-        settings_box.addWidget(self.resume_button)
+        for button in (self.start_button, self.resume_button):
+            button.setMinimumHeight(38)
+            begin.addWidget(button, 1)
+        outer.addLayout(begin)
         self.resume_label = label('', 'smallMuted')
         self.resume_label.setTextFormat(Qt.TextFormat.PlainText)
-        settings_box.addWidget(self.resume_label)
+        outer.addWidget(self.resume_label)
         self.course.textChanged.connect(self.update_resume)
         self.update_resume()
-        top.addWidget(settings_card)
+
         status_card = card()
-        status_box = QVBoxLayout(status_card)
-        status_box.setContentsMargins(25, 23, 25, 23)
-        status_box.setSpacing(12)
-        status_box.addWidget(label('02   当前状态', 'section'))
-        status_box.addSpacing(16)
+        status = QVBoxLayout(status_card)
+        status.setContentsMargins(16, 14, 16, 14)
+        status.setSpacing(8)
         self.status_title = label('从一门课程开始', 'statusTitle', True)
-        status_box.addWidget(self.status_title)
-        self.description = label('连接 Edge 并完成登录后，在课程目录里选择起始小节，也可以继续上次播放。', 'muted', True)
-        status_box.addWidget(self.description)
-        status_box.addSpacing(10)
+        status.addWidget(self.status_title)
+        self.description = label('连接 Edge 并登录后，选择起始小节。', 'muted', True)
+        status.addWidget(self.description)
         progress_row = QHBoxLayout()
-        self.lesson = label('等待连接课程', 'fieldLabel')
-        self.lesson.setWordWrap(True)
+        self.lesson = label('等待连接课程', 'fieldLabel', True)
         self.lesson.setMinimumWidth(1)
         self.percentage = label('—', 'percent')
         progress_row.addWidget(self.lesson, 1)
         progress_row.addWidget(self.percentage)
-        status_box.addLayout(progress_row)
+        status.addLayout(progress_row)
         self.progress = QProgressBar()
         self.progress.setRange(0, 1000)
         self.progress.setValue(0)
         self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(7)
-        status_box.addWidget(self.progress)
-        self.clock = label('播放进度将显示在这里', 'smallMuted')
-        status_box.addWidget(self.clock)
-        status_box.addStretch()
+        self.progress.setFixedHeight(6)
+        status.addWidget(self.progress)
+        self.clock = label('', 'smallMuted')
+        status.addWidget(self.clock)
         self.continue_button = QPushButton('已登录，继续')
         self.continue_button.setObjectName('primary')
-        self.continue_button.setMinimumHeight(42)
+        self.continue_button.setMinimumHeight(38)
         self.continue_button.clicked.connect(self.confirm_request)
         self.continue_button.hide()
-        status_box.addWidget(self.continue_button)
-        self.hint = label('需要你操作时，这里会显示提醒。', 'hint', True)
-        status_box.addWidget(self.hint)
-        top.addWidget(status_card, 1)
-        outer.addLayout(top, 3)
-        log_card = card()
-        log_box = QVBoxLayout(log_card)
-        log_box.setContentsMargins(20, 16, 20, 14)
-        log_box.setSpacing(8)
-        log_heading = QHBoxLayout()
-        log_heading.addWidget(label('03   运行记录', 'section'))
-        log_heading.addStretch()
-        export = QPushButton('导出记录 ↗')
-        export.setObjectName('textButton')
-        export.clicked.connect(self.export_logs)
-        log_heading.addWidget(export)
-        log_box.addLayout(log_heading)
+        status.addWidget(self.continue_button)
+        self.hint = label('播放进度不等于平台完成记录，请以平台为准。', 'smallMuted', True)
+        status.addWidget(self.hint)
+        status.addStretch()
+        outer.addWidget(status_card, 1)
+
+        controls = QHBoxLayout()
+        self.pause_button = QPushButton('暂停')
+        self.stop_button = QPushButton('停止')
+        self.pause_button.clicked.connect(self.toggle_pause)
+        self.stop_button.clicked.connect(self.stop_run)
+        for button in (self.pause_button, self.stop_button):
+            button.setMinimumHeight(34)
+            button.setEnabled(False)
+            controls.addWidget(button, 1)
+        outer.addLayout(controls)
+
         self.logs = QPlainTextEdit()
         self.logs.setReadOnly(True)
         self.logs.setMaximumBlockCount(2000)
-        self.logs.setMinimumHeight(104)
-        self.logs.setPlaceholderText('开始后，连接状态、播放记录和需要处理的问题会显示在这里。')
-        log_box.addWidget(self.logs)
-        outer.addWidget(log_card, 1)
+        self.logs.setMinimumHeight(150)
+        self.logs.hide()
+        outer.addWidget(self.logs, 1)
         footer = QHBoxLayout()
-        footer.addWidget(label('本机 Edge  ·  账号密码不经过应用', 'smallMuted'))
+        self.log_toggle = QPushButton('显示运行记录')
+        self.log_toggle.clicked.connect(self.toggle_logs)
+        export = QPushButton('导出记录')
+        export.clicked.connect(self.export_logs)
+        help_button = QPushButton('使用说明')
+        help_button.clicked.connect(self.show_help)
+        for button in (self.log_toggle, export, help_button):
+            button.setObjectName('textButton')
+            footer.addWidget(button)
         footer.addStretch()
-        footer.addWidget(label('播放进度 ≠ 平台完成记录', 'smallMuted'))
+        footer.addWidget(label(VERSION, 'smallMuted'))
         outer.addLayout(footer)
-        shell.addWidget(content, 1)
+
+    def write_log(self, line):
+        """显示一行运行记录，并自动保存到本机文件"""
+        self.logs.appendPlainText(line)
+        try:
+            self.log_file.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return
+        self.log_writer.emit(logging.makeLogRecord({'msg': line}))
+
+    def toggle_logs(self):
+        show = self.logs.isHidden()
+        self.logs.setVisible(show)
+        self.log_toggle.setText('收起运行记录' if show else '显示运行记录')
+        self.resize(self.width(), self.height() + (170 if show else -170))
 
     def apply_style(self):
         self.setStyleSheet('''
         QMainWindow, QWidget { background: #F6F7F3; color: #263D34; font-family: "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"; font-size: 13px; }
-        #sidebar, #sidebar QLabel { background: #173D32; color: #F2F7EF; }
-        #brand { font-size: 29px; font-weight: 600; }
-        #sidebar #sideMuted { color: #A6BDAF; font-size: 12px; }
-        #sidebar #sideTitle { font-size: 13px; font-weight: 600; }
-        #sidebar #sideVersion { color: #89A495; font-size: 10px; }
-        #sidebar #navigation { background: #2B5143; border-radius: 9px; font-weight: 600; color: #E4F3D6; }
-        #title { font-size: 27px; font-weight: 600; }
+        #brand { font-size: 21px; font-weight: 600; color: #234B39; }
         #muted { color: #748177; font-size: 13px; }
         #smallMuted { color: #839087; font-size: 11px; }
         #badge { background: #E5EEE1; color: #456442; border-radius: 12px; padding: 7px 12px; font-size: 11px; }
         #card { background: #FFFFFF; border: 1px solid #E3E8DF; border-radius: 15px; }
         #card QLabel, #card QCheckBox { background: transparent; }
-        #section { font-size: 11px; font-weight: 600; color: #708472; }
         #fieldLabel { font-size: 12px; font-weight: 600; }
-        #statusTitle { font-size: 24px; font-weight: 600; color: #234B39; }
+        #statusTitle { font-size: 18px; font-weight: 600; color: #234B39; }
         #percent { font-size: 17px; font-weight: 600; }
         #hint { background: #F0F4EA; color: #708264; padding: 12px; border-radius: 9px; font-size: 11px; }
         QLineEdit, QComboBox { background: #FBFCF9; border: 1px solid #DCE3D8; border-radius: 7px; padding: 0 11px; color: #304D3C; }
@@ -324,7 +288,6 @@ class MainWindow(QMainWindow):
         QPushButton#primary { background: #24583F; color: #FFFFFF; border: none; font-weight: 600; }
         QPushButton#primary:hover { background: #32704F; }
         QPushButton#primary:disabled { background: #CDD9CA; color: #F7F9F5; }
-        QPushButton#sideButton { background: transparent; border: 1px solid #416150; color: #D9E8D8; text-align: left; }
         QPushButton#textButton { background: transparent; border: none; color: #6C806C; font-size: 11px; }
         QCheckBox { spacing: 8px; font-size: 12px; }
         QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #CAD6C5; border-radius: 4px; background: white; }
@@ -349,7 +312,7 @@ class MainWindow(QMainWindow):
         record = self.read_bookmark()
         self.resume_button.setEnabled(self.worker is None and record is not None)
         text = '上次：' + record['chapter'] + ' / ' + record['title'] if record else '尚无本课程的播放记录'
-        self.resume_label.setText(self.resume_label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, 252))
+        self.resume_label.setText(self.resume_label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, 400))
         self.resume_label.setToolTip(text + '（应用播放记录，不代表平台完成记录）')
 
     def dismiss_catalog(self):
@@ -387,7 +350,7 @@ class MainWindow(QMainWindow):
                       SELECT_START=True, RESUME_LAST=bool(resume), RESUME_RECORD=self.read_bookmark(name))
         self.worker = self.worker_factory(SimpleNamespace(**values))
         self.worker.update.connect(self.on_update)
-        self.worker.line.connect(self.logs.appendPlainText)
+        self.worker.line.connect(self.write_log)
         self.worker.finished.connect(self.on_finished)
         self.set_busy(True)
         self.progress.setValue(0)
@@ -395,7 +358,8 @@ class MainWindow(QMainWindow):
         self.lesson.setText(name)
         self.clock.setText('等待播放器连接')
         self.current_lesson = None
-        self.logs.appendPlainText('—— 开始新一轮：' + name + ' ——')
+        self.unfinished = []
+        self.write_log(time.strftime('%H:%M:%S') + '  —— 开始新一轮：' + name + ' ——')
         self.worker.start()
 
     def set_busy(self, busy):
@@ -414,6 +378,9 @@ class MainWindow(QMainWindow):
             self.lesson.setText(data['chapter'] + ' / ' + data['title'])
             self.lesson.setWordWrap(True)
             return
+        if kind == 'unfinished':
+            self.unfinished.append(data['title'])
+            return
         if self.state == 'stopping':
             return
         if kind == 'progress':
@@ -428,7 +395,7 @@ class MainWindow(QMainWindow):
             return
         if kind == 'notice':
             self.hint.setText(data['message'])
-            self.logs.appendPlainText(data['message'])
+            self.write_log(time.strftime('%H:%M:%S') + '  ' + data['message'])
             return
         self.state = kind
         if kind != 'catalog':
@@ -523,12 +490,14 @@ class MainWindow(QMainWindow):
             self.badge.setText('●  需要检查')
             self.status_title.setText('本轮运行已中断')
             self.description.setText(worker.detail[:240])
-            self.hint.setText('查看下方运行记录；处理问题后可以重新开始。')
+            self.hint.setText('可展开运行记录查看详情；处理问题后可以重新开始。')
         else:
             self.badge.setText('●  已停止' if worker.outcome == 'stopped' else '●  本轮结束')
             self.status_title.setText('已停止，可以重新开始' if worker.outcome == 'stopped' else '本轮运行结束')
             self.description.setText('浏览器已关闭。课程完成情况请在智慧树平台核对。')
             self.hint.setText('课程设置已保存在本机，下次打开无需重新填写。')
+        if self.unfinished:
+            self.description.setText(self.description.text() + '\n平台未标记完成：' + '、'.join(self.unfinished))
         worker.deleteLater()
         if self.closing:
             self.close()
@@ -547,9 +516,11 @@ class MainWindow(QMainWindow):
         box.setTextFormat(Qt.TextFormat.RichText)
         box.setText(
             '<b>开始使用</b><p>① 填写课程名称，选择倍速，或点击“继续上次播放”。<br>'
-            '② 点击连接课程，在 Edge 中手动登录。<br>'
-            '③ 回到知课确认登录，再在课程目录中选择起始小节与播放方式。<br>'
-            '④ 小节记录按课程保存在本机；仅记录上次打开的小节，不代表平台确认完成。<br>⑤ 需要人工答题时，完成并提交后再点击继续。</p>'
+            '② 点击连接课程，在打开的 Edge 窗口中登录；登录状态保存在本机，通常不必每次重登。<br>'
+            '③ 看到课程列表后自动继续，再在课程目录中选择起始小节与播放方式。<br>'
+            '④ 小节记录按课程保存在本机；仅记录上次打开的小节，不代表平台确认完成。<br>⑤ 需要人工答题时，完成并提交后，关闭考试页或点击继续都可以。</p>'
+            '<b>完成核对与运行记录</b><p>每节播完后会核对平台的完成标记，未完成时自动重播，最多 2 次。'
+            f'运行记录自动保存在本机：<a href="{self.log_file.parent.as_uri()}">打开记录文件夹</a></p>'
             '<b>暂停与停止</b><p>暂停会等待当前页面操作结束；停止会关闭本轮启动的浏览器。'
             '你的其他 Edge 窗口不受影响。</p>'
             '<b>体验版说明</b><p>适用于 Windows 10/11（64 位）及 macOS 14 以上。Mac 请下载与芯片匹配的版本；需要安装 Edge。'
@@ -563,6 +534,7 @@ class MainWindow(QMainWindow):
             self.stop_run()
             event.ignore()
         else:
+            self.log_writer.close()
             event.accept()
 
 

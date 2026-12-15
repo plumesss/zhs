@@ -43,6 +43,8 @@ class ExamTests(unittest.TestCase):
         self.page = Mock()
         self.context = Mock()
         self.exam_page = Mock()
+        self.exam_page.url = "https://studentexam.example/stuExamWeb"
+        self.exam_page.is_closed.return_value = False
         self.questions = [{"type": "单选题", "question": "q", "options": []}] * 2
 
     def run_test(self, answered, submitted=True, parsed=None, api=True):
@@ -50,6 +52,7 @@ class ExamTests(unittest.TestCase):
         with (
             patch("exam.enter_test", return_value=self.exam_page),
             patch("exam.is_exam_page", return_value=True),
+            patch("exam._wait_first_load"),
             patch("exam._capture_api_questions", return_value=self.questions if api else None),
             patch("exam.parse_exam_questions", return_value=parsed),
             patch("exam.answer_exam_questions", return_value=answered),
@@ -123,6 +126,9 @@ class PlayerTests(unittest.TestCase):
         found = page.locator.return_value
         found.count.return_value = 1
         found.nth.return_value.inner_text.return_value = "运动安全与健康"
+        # 页面一直有网络请求时，按“已跳转且出现播放器”判断，不等网络空闲
+        found.nth.return_value.locator.return_value.click.side_effect = (
+            lambda: setattr(page, "url", "https://studyvideoh5.zhihuishu.com/"))
         with patch("player.log.error"):
             self.assertTrue(player.enter_course(page, "运动安全"))
         found.nth.return_value.locator.return_value.click.assert_called_once()
