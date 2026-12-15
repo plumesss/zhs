@@ -4,7 +4,7 @@
 
 ## 下载与打开
 
-从本仓库 [Releases](https://github.com/plumesss/zhs/releases) 下载与你的电脑匹配的文件。GitHub 的 Code → Download ZIP 是源码，不是安装包。
+当前体验版为 [v0.3.1](https://github.com/plumesss/zhs/releases/tag/v0.3.1)，各系统直接下载入口见 [README](README.md)。GitHub 的 Code → Download ZIP 是源码，不是安装包。
 
 | 电脑 | 下载文件 | 打开方式 |
 | --- | --- | --- |
@@ -12,7 +12,7 @@
 | Mac，Apple Silicon（M 系列） | macOS-arm64.dmg | 打开 DMG，将知课拖到 Applications |
 | Mac，Intel 芯片 | macOS-x64.dmg | 打开 DMG，将知课拖到 Applications |
 
-发布页实际出现对应文件后即可下载；Intel Mac 云端构建尚未完成时请等待对应 x64 文件。Mac 最低 macOS 14。Windows ARM、32 位 Windows 未提供专用包。版本未购买 Windows 代码签名或 Apple Developer ID 签名与公证，系统可能提示无法验证发布者。Mac 如被拦截，可在“系统设置 → 隐私与安全性”中查看对该应用的提示；公司管理设备需按管理员规定处理。
+v0.3.1 已提供 Windows x64、Mac arm64 和 Mac x64 三种安装包。Mac 最低 macOS 14。Windows ARM、32 位 Windows 未提供专用包。版本未购买 Windows 代码签名或 Apple Developer ID 签名与公证，系统可能提示无法验证发布者。Mac 如被拦截，可在“系统设置 → 隐私与安全性”中查看对该应用的提示；公司管理设备需按管理员规定处理。
 
 ## 使用
 
@@ -61,3 +61,5 @@ Mac（在目标芯片的 Mac 上构建）：
 包含本地 Edge 的目录读取、折叠与延迟加载、起点选择、目录重排和重复标题、平台自动切集、单节停止、旧记录失效，以及登录确认、暂停、恢复、停止关闭和 Windows/Mac Edge 安装位置检测。打包程序支持 --self-check 输出目录，生成目录选择、刷新、保存后重开续播、暂停恢复和停止的测试结果 JSON，以及实际界面截图。
 
 测试不连接真实课程。仍需登录后核对实际平台进度；目录选择模式会检查当前小节，避免平台自动切集后再跳一节；真实站点行为和手动入口仍需核对。完成标记、测试加载和提交结果也需要人工核对。本地题库仅含“运动安全与健康”90 题，随堂题默认选 A，自动答案可能不正确。不保证无人值守完成课程。
+
+当前完成判断仍可能在视频距结尾不足 0.5 秒时切走，且未核对平台完成标记；播放完整个目录不能保证整门课程显示 100%。该问题尚未修复，请在平台核对未完成小节和课程其他要求。
