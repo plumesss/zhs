@@ -4,7 +4,7 @@
 
 ## 下载与打开
 
-当前体验版为 [v0.3.1](https://github.com/plumesss/zhs/releases/tag/v0.3.1)，各系统直接下载入口见 [README](README.md)。GitHub 的 Code → Download ZIP 是源码，不是安装包。
+当前体验版为 [v0.3.2](https://github.com/plumesss/zhs/releases/tag/v0.3.2)，各系统直接下载入口见 [README](README.md)。GitHub 的 Code → Download ZIP 是源码，不是安装包。
 
 | 电脑 | 下载文件 | 打开方式 |
 | --- | --- | --- |
@@ -12,7 +12,7 @@
 | Mac，Apple Silicon（M 系列） | macOS-arm64.dmg | 打开 DMG，将知课拖到 Applications |
 | Mac，Intel 芯片 | macOS-x64.dmg | 打开 DMG，将知课拖到 Applications |
 
-v0.3.1 已提供 Windows x64、Mac arm64 和 Mac x64 三种安装包。Mac 最低 macOS 14。Windows ARM、32 位 Windows 未提供专用包。版本未购买 Windows 代码签名或 Apple Developer ID 签名与公证，系统可能提示无法验证发布者。Mac 如被拦截，可在“系统设置 → 隐私与安全性”中查看对该应用的提示；公司管理设备需按管理员规定处理。
+v0.3.2 已提供 Windows x64、Mac arm64 和 Mac x64 三种安装包。Mac 最低 macOS 14。Windows ARM、32 位 Windows 未提供专用包。版本未购买 Windows 代码签名或 Apple Developer ID 签名与公证，系统可能提示无法验证发布者。Mac 如被拦截，可在“系统设置 → 隐私与安全性”中查看对该应用的提示；公司管理设备需按管理员规定处理。
 
 ## 使用
 

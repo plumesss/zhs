@@ -4,13 +4,13 @@
 
 ## 桌面应用（推荐）
 
-当前体验版：**[v0.3.1](https://github.com/plumesss/zhs/releases/tag/v0.3.1)**。下载与你的电脑匹配的安装包，无需安装 Python；使用前需安装 [Microsoft Edge](https://www.microsoft.com/edge/download)。
+当前体验版：**[v0.3.2](https://github.com/plumesss/zhs/releases/tag/v0.3.2)**。下载与你的电脑匹配的安装包，无需安装 Python；使用前需安装 [Microsoft Edge](https://www.microsoft.com/edge/download)。
 
-| 电脑 | 下载 v0.3.1 | 打开方式 |
+| 电脑 | 下载 v0.3.2 | 打开方式 |
 | --- | --- | --- |
-| Windows 10 / 11，Intel 或 AMD 64 位 | [Windows-x64.zip](https://github.com/plumesss/zhs/releases/download/v0.3.1/Zhike-0.3.1-Windows-x64.zip) | 完整解压，打开 Zhike 文件夹中的 Zhike.exe，保留 _internal 文件夹 |
-| Mac，Apple Silicon（M 系列），macOS 14+ | [macOS-arm64.dmg](https://github.com/plumesss/zhs/releases/download/v0.3.1/Zhike-0.3.1-macOS-arm64.dmg) | 打开 DMG，将知课拖到 Applications |
-| Mac，Intel，macOS 14+ | [macOS-x64.dmg](https://github.com/plumesss/zhs/releases/download/v0.3.1/Zhike-0.3.1-macOS-x64.dmg) | 打开 DMG，将知课拖到 Applications |
+| Windows 10 / 11，Intel 或 AMD 64 位 | [Windows-x64.zip](https://github.com/plumesss/zhs/releases/download/v0.3.2/Zhike-0.3.2-Windows-x64.zip) | 完整解压，打开 Zhike 文件夹中的 Zhike.exe，保留 _internal 文件夹 |
+| Mac，Apple Silicon（M 系列），macOS 14+ | [macOS-arm64.dmg](https://github.com/plumesss/zhs/releases/download/v0.3.2/Zhike-0.3.2-macOS-arm64.dmg) | 打开 DMG，将知课拖到 Applications |
+| Mac，Intel，macOS 14+ | [macOS-x64.dmg](https://github.com/plumesss/zhs/releases/download/v0.3.2/Zhike-0.3.2-macOS-x64.dmg) | 打开 DMG，将知课拖到 Applications |
 
 GitHub 的 **Code → Download ZIP 是源码**；普通使用请下载上面的应用包。Windows ARM 和 32 位 Windows 暂无专用包。详细说明见 [桌面版说明](DESKTOP_APP.md)。应用未购买发布者签名或 Apple 公证，系统可能提示无法验证发布者。
 
@@ -32,7 +32,11 @@ GitHub 的 **Code → Download ZIP 是源码**；普通使用请下载上面的�
 
 ![选择起始小节与播放方式](docs/images/catalog-preview.webp)
 
-当前 main 源码（v0.3.2）默认采用 1.0 倍速；旧安装包和已有的倍速设置不会自动改变，请在界面确认 1.0 × 后再观察课程进度。
+v0.3.2 新安装和命令行默认采用 1.0 倍速；已有的倍速设置会保留，请在界面确认 1.0 × 后再观察课程进度。倍速是否为进度不足的原因，仍需以平台实际记录验证。
+
+### v0.3.2 更新
+
+- 新安装和命令行默认倍速改为 1.0；已有保存的倍速需在界面确认。
 
 ### v0.3.1 更新
 
@@ -131,7 +135,7 @@ python -m pip install python-docx
 python -m unittest discover -s tests -v
 ```
 
-v0.3.1 的 47 项回归测试已通过，涵盖播放、答题、目录选择、续播、桌面控制和两端 Edge 路径检测。Windows 与 Intel Mac 在 GitHub Actions 原生构建并通过打包自检，Apple Silicon Mac 在本机原生构建并通过打包自检；尚未使用真实账号登录智慧树验证。
+v0.3.2 的 47 项回归测试已通过，涵盖播放、答题、目录选择、续播、桌面控制和两端 Edge 路径检测。Windows 与 Intel Mac 在 GitHub Actions 原生构建并通过打包自检，Apple Silicon Mac 在本机原生构建并通过打包自检；尚未使用真实账号登录智慧树验证。
 
 - 桌面目录模式会核对当前小节，避免平台自动切集后重复跳转；尚未登录真实平台验证。命令行和手动入口仍使用原切集方式，首次运行请观察前几节。
 - 桌面版可选择起点并续播上次小节，但没有依据平台完成标记确认学习完成，也不会自动定位首个未完成小节。续播不保存精确秒数，请核对平台实际记录。
